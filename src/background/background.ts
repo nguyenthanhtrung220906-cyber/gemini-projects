@@ -1,5 +1,10 @@
 import { formatCheckpointFilename } from '../core/checkpointPrompt';
-import { upsertProjectChat } from '../db/repository';
+import {
+  syncChatTitleByChatId,
+  syncMultipleChatTitles,
+  upsertProjectChat,
+} from '../db/repository';
+import { cleanGeminiChatTitle } from '../shared/chatTitle';
 import { buildNewChatUrl, normalizeGeminiChatUrl, parseGeminiUrl } from '../shared/geminiUrl';
 import type {
   ActiveGeminiChatResponse,
@@ -14,19 +19,23 @@ import type {
   PendingCaptureSession,
   PendingCheckpointDraft,
   PromptInsertResponse,
+  ReadSidebarTitlesResponse,
   RuntimeStateSnapshot,
   SerializedContextFile,
   StatusLogEntry,
+  SyncSidebarTitlesResponse,
 } from '../shared/types';
 import { CaptureRaceGuard, createPendingSession, evaluateUrlForSession } from './pendingSession';
 
 const MAX_LOGS = 100;
+const SIDEBAR_SYNC_THROTTLE_MS = 15_000;
 const SESSION_KEY_PENDING = 'gp_pending_session';
 const SESSION_KEY_LOGS = 'gp_poc_logs';
 const SESSION_KEY_LAST_RESULT = 'gp_last_result';
 const SESSION_KEY_CHECKPOINT_DRAFT = 'gp_pending_checkpoint_draft';
 
 const raceGuard = new CaptureRaceGuard();
+let lastSidebarSyncAt = 0;
 
 function broadcast(message: ExtensionMessage): void {
   chrome.runtime.sendMessage(message).catch(() => {
@@ -580,11 +589,7 @@ async function handleGetActiveGeminiChat(): Promise<ActiveGeminiChatResponse> {
     title = await fetchChatTitle(active.id, parsed.chatId);
   } catch {
     if (active.title) {
-      title =
-        active.title
-          .replace(/\s*[-–|]\s*Google\s+Gemini$/i, '')
-          .replace(/\s*[-–|]\s*Gemini$/i, '')
-          .trim() || 'Chat mới';
+      title = cleanGeminiChatTitle(active.title) ?? 'Chat mới';
     }
   }
 
@@ -652,12 +657,73 @@ async function broadcastActiveTabChanged(url?: string): Promise<void> {
   });
 }
 
+/**
+ * Primary chat title auto-sync: listens strictly to browser tab title updates
+ * (zero DOM touch, zero content-script IPC).
+ */
+async function handleTabTitleUpdated(url: string, rawTitle: string): Promise<void> {
+  const parsed = parseGeminiUrl(url);
+  if (!parsed.isGemini || !parsed.isChatPage || !parsed.chatId) {
+    return;
+  }
+
+  const cleaned = cleanGeminiChatTitle(rawTitle);
+  if (!cleaned) {
+    return;
+  }
+
+  try {
+    const updates = await syncChatTitleByChatId(parsed.chatId, cleaned);
+    if (updates.length > 0) {
+      broadcast({ type: 'CHAT_TITLES_UPDATED', updates });
+    }
+  } catch {
+    // Non-fatal; never disrupt tab updates.
+  }
+}
+
+/**
+ * Secondary passive one-shot sidebar title sync, throttled to once per 15s.
+ * Does NOT force-inject content scripts and skips if the user is actively typing.
+ */
+async function handleSyncSidebarChatTitles(): Promise<SyncSidebarTitlesResponse> {
+  const now = Date.now();
+  if (now - lastSidebarSyncAt < SIDEBAR_SYNC_THROTTLE_MS) {
+    return { ok: true, throttled: true, updatedCount: 0 };
+  }
+
+  const active = await getActiveTab();
+  if (!active?.id || !active.url || !parseGeminiUrl(active.url).isGemini) {
+    return { ok: true, updatedCount: 0 };
+  }
+
+  lastSidebarSyncAt = now;
+
+  try {
+    const resp = (await chrome.tabs.sendMessage(active.id, {
+      type: 'READ_SIDEBAR_CHAT_TITLES',
+    } satisfies ExtensionMessage)) as ReadSidebarTitlesResponse | undefined;
+
+    if (!resp?.ok || resp.skippedTyping || resp.entries.length === 0) {
+      return { ok: true, updatedCount: 0, linkCount: resp?.ok ? resp.linkCount : 0 };
+    }
+
+    const updates = await syncMultipleChatTitles(resp.entries);
+    if (updates.length > 0) {
+      broadcast({ type: 'CHAT_TITLES_UPDATED', updates });
+    }
+    return { ok: true, updatedCount: updates.length, linkCount: resp.linkCount };
+  } catch {
+    return { ok: false, updatedCount: 0 };
+  }
+}
+
 // Track active tab switches for active-chat highlight in Side Panel (zero polling).
 chrome.tabs.onActivated.addListener(() => {
   void broadcastActiveTabChanged();
 });
 
-// Capture listener 1: chrome.tabs.onUpdated
+// Capture listener 1: chrome.tabs.onUpdated (URL capture + zero-DOM tab title sync)
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   const url = changeInfo.url ?? tab.url;
   if (changeInfo.url && url) {
@@ -665,6 +731,9 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     if (tab.active) {
       void broadcastActiveTabChanged(url);
     }
+  }
+  if (changeInfo.title && url) {
+    void handleTabTitleUpdated(url, changeInfo.title);
   }
 });
 
@@ -788,6 +857,13 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendRes
     handleGetGeminiTypography()
       .then((resp) => sendResponse(resp))
       .catch(() => sendResponse({ ok: false } satisfies GeminiTypographyResponse));
+    return true;
+  }
+
+  if (message.type === 'SYNC_SIDEBAR_CHAT_TITLES') {
+    handleSyncSidebarChatTitles()
+      .then((resp) => sendResponse(resp))
+      .catch(() => sendResponse({ ok: false, updatedCount: 0 } satisfies SyncSidebarTitlesResponse));
     return true;
   }
 

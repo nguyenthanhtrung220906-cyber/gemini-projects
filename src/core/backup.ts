@@ -339,6 +339,9 @@ export function validateBackupJson(rawText: string): BackupValidationResult {
     ) {
       return { ok: false, error: `Chat ở vị trí #${i + 1} không đúng định dạng schema.` };
     }
+    if (c.isCustomTitle !== undefined && typeof c.isCustomTitle !== 'boolean') {
+      return { ok: false, error: `Trường isCustomTitle của Chat ở vị trí #${i + 1} không hợp lệ.` };
+    }
   }
 
   const payload = parsed as unknown as BackupPayloadV1;
@@ -447,6 +450,7 @@ export async function importBackupPayload(
             chatId: c.chatId,
             url: normalizeGeminiChatUrl(c.url) ?? c.url,
             title: c.title,
+            ...(c.isCustomTitle === true ? { isCustomTitle: true } : {}),
             createdAt: typeof c.createdAt === 'number' ? c.createdAt : now,
             updatedAt: typeof c.updatedAt === 'number' ? c.updatedAt : now,
           });
@@ -519,6 +523,7 @@ export async function importBackupPayload(
           chatId: c.chatId,
           url: normalizeGeminiChatUrl(c.url) ?? c.url,
           title: c.title,
+          ...(c.isCustomTitle === true ? { isCustomTitle: true } : {}),
           createdAt: typeof c.createdAt === 'number' ? c.createdAt : now,
           updatedAt: typeof c.updatedAt === 'number' ? c.updatedAt : now,
         });

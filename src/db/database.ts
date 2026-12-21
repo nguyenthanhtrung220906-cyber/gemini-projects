@@ -32,6 +32,8 @@ export interface ProjectChatRecord {
   chatId: string;
   url: string;
   title: string;
+  /** True only when the user explicitly renamed the chat inside Gemini Projects. */
+  isCustomTitle?: boolean;
   createdAt: number;
   updatedAt: number;
 }

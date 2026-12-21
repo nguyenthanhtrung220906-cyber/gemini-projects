@@ -7,9 +7,11 @@ import {
   injectFilesIntoGemini,
   insertPromptIntoComposer,
   mountInlineCheckpointButtons,
+  readSidebarChatTitles,
   waitForComposer,
 } from '../adapters/geminiAdapter';
 import type { ExtensionMessage, SerializedContextFile } from '../shared/types';
+import { createContentLifecycle, type ContentLifecycle } from './contextLifecycle';
 
 declare global {
   interface Window {
@@ -29,58 +31,82 @@ function decodeSerializedFile(item: SerializedContextFile): File {
   return new File([item.content], item.name, { type: item.mimeType || 'text/markdown;charset=utf-8' });
 }
 
-function emitLog(level: 'info' | 'success' | 'warn' | 'error', message: string, detail?: string): void {
-  const entry = {
-    id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-    timestamp: Date.now(),
-    level,
-    message,
-    detail,
-  };
-  chrome.runtime.sendMessage({ type: 'LOG_EVENT', entry } satisfies ExtensionMessage).catch(() => {
-    // Side panel / service worker may be idle; ignore.
-  });
-}
-
-function setupUrlWatcher(): void {
+function setupUrlWatcher(lifecycle: ContentLifecycle): () => void {
   let lastUrl = window.location.href;
 
   const notifyIfChanged = () => {
+    if (!lifecycle.isAlive()) return;
     const current = window.location.href;
     if (current !== lastUrl) {
       lastUrl = current;
-      chrome.runtime.sendMessage({ type: 'URL_CHANGED', url: current } satisfies ExtensionMessage).catch(() => {
-        // Ignore if background worker is restarting.
-      });
+      lifecycle.safeSendMessage({ type: 'URL_CHANGED', url: current });
     }
   };
 
   window.addEventListener('popstate', notifyIfChanged, { passive: true });
   window.addEventListener('hashchange', notifyIfChanged, { passive: true });
 
-  // Event-driven SPA navigation listener (replaces 1s setInterval polling).
+  // Event-driven SPA navigation listener (zero polling).
   const nav = (window as unknown as { navigation?: EventTarget }).navigation;
   nav?.addEventListener('navigatesuccess', notifyIfChanged);
+
+  return () => {
+    window.removeEventListener('popstate', notifyIfChanged);
+    window.removeEventListener('hashchange', notifyIfChanged);
+    nav?.removeEventListener('navigatesuccess', notifyIfChanged);
+  };
 }
 
 if (!window.__GEMINI_PROJECTS_CONTENT_LOADED__) {
   window.__GEMINI_PROJECTS_CONTENT_LOADED__ = true;
-  setupUrlWatcher();
+
+  const lifecycle = createContentLifecycle({
+    onTeardown: () => {
+      window.__GEMINI_PROJECTS_CONTENT_LOADED__ = false;
+    },
+  });
+
+  const emitLog = (level: 'info' | 'success' | 'warn' | 'error', message: string, detail?: string): void => {
+    if (!lifecycle.isAlive()) return;
+    const entry = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      timestamp: Date.now(),
+      level,
+      message,
+      detail,
+    };
+    lifecycle.safeSendMessage({ type: 'LOG_EVENT', entry });
+  };
+
+  const disposeUrlWatcher = setupUrlWatcher(lifecycle);
+  lifecycle.registerDisposer(disposeUrlWatcher);
 
   // Mount non-intrusive inline "Lưu làm Checkpoint" buttons on Gemini responses.
-  mountInlineCheckpointButtons((markdown) => {
-    chrome.runtime
-      .sendMessage({
+  const disposeInlineButtons = mountInlineCheckpointButtons(
+    (markdown) => {
+      lifecycle.safeSendMessage({
         type: 'INLINE_CHECKPOINT_CAPTURED',
         markdown,
         url: window.location.href,
-      } satisfies ExtensionMessage)
-      .catch(() => {
-        // Ignore if background worker is restarting.
       });
-  }, document);
+    },
+    document,
+    {
+      isContextAlive: lifecycle.isAlive,
+      onContextInvalidated: lifecycle.teardown,
+    },
+  );
+  lifecycle.registerDisposer(disposeInlineButtons);
 
-  chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendResponse) => {
+  const onMessage = (
+    message: ExtensionMessage,
+    _sender: chrome.runtime.MessageSender,
+    sendResponse: (response?: unknown) => void,
+  ) => {
+    if (!lifecycle.isAlive()) {
+      return false;
+    }
+
     if (message.type === 'PING') {
       sendResponse({ ok: true, url: window.location.href });
       return false;
@@ -115,6 +141,19 @@ if (!window.__GEMINI_PROJECTS_CONTENT_LOADED__) {
     if (message.type === 'GET_CHAT_TITLE') {
       const title = extractChatTitle(message.chatId, document);
       sendResponse({ ok: true, title });
+      return false;
+    }
+
+    if (message.type === 'READ_SIDEBAR_CHAT_TITLES') {
+      try {
+        const result = readSidebarChatTitles(document);
+        sendResponse({ ok: true, ...result });
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
       return false;
     }
 
@@ -190,5 +229,18 @@ if (!window.__GEMINI_PROJECTS_CONTENT_LOADED__) {
     }
 
     return false;
-  });
+  };
+
+  try {
+    chrome.runtime.onMessage.addListener(onMessage);
+    lifecycle.registerDisposer(() => {
+      try {
+        chrome.runtime.onMessage.removeListener(onMessage);
+      } catch {
+        // Ignore if runtime is already invalidated.
+      }
+    });
+  } catch {
+    lifecycle.teardown();
+  }
 }

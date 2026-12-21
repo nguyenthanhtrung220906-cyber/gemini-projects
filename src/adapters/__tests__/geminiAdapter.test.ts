@@ -4,11 +4,14 @@ import {
   checkSelectorHealth,
   collectDomDiagnostic,
   doesInputAcceptFile,
+  extractChatTitle,
   findComposer,
   getGeminiTypography,
   injectFilesIntoGemini,
   insertPromptIntoComposer,
   mountInlineCheckpointButtons,
+  readSidebarChatTitles,
+  resetTypingStateForTests,
   routeFilesToInputs,
   snapshotAttachmentState,
 } from '../geminiAdapter';
@@ -27,6 +30,7 @@ function appendAttachmentChip(container: Element, label = 'PROJECT_CONTEXT_BUNDL
 describe('geminiAdapter', () => {
   afterEach(() => {
     document.body.innerHTML = '';
+    resetTypingStateForTests();
     vi.restoreAllMocks();
     vi.useRealTimers();
   });
@@ -368,13 +372,13 @@ describe('geminiAdapter', () => {
     `;
     history.appendChild(second);
 
-    // After 500ms (< 800ms typing guard), button must still be deferred!
+    // After 900ms (< 1000ms typing guard), button must still be deferred!
     await Promise.resolve();
-    vi.advanceTimersByTime(500);
+    vi.advanceTimersByTime(900);
     expect(document.querySelectorAll('[data-gp-checkpoint-btn="true"]')).toHaveLength(1);
 
     // After typing guard + idle fallback finish, second button mounts cleanly.
-    vi.advanceTimersByTime(600);
+    vi.advanceTimersByTime(400);
     buttons = document.querySelectorAll('[data-gp-checkpoint-btn="true"]');
     expect(buttons).toHaveLength(2);
 
@@ -523,5 +527,117 @@ describe('geminiAdapter', () => {
     expect(chatReport.actionBar.detail).toContain('1 nút Checkpoint');
     // Strictly read-only: DOM untouched.
     expect(document.body.innerHTML).toBe(beforeHtml);
+  });
+
+  it('never scans querySelectorAll("*") in extractChatTitle, checkSelectorHealth, or readSidebarChatTitles', () => {
+    document.title = 'Thử Nghiệm Kết Thúc - Google Gemini';
+    document.body.innerHTML = `
+      <nav>
+        <a href="/app/abc123">Phân tích kiến trúc</a>
+        <a href="/app/def456?pli=1" title="Thiết kế DB">   </a>
+        <a href="/app/settings">Cài đặt</a>
+        <a href="/app/xyz789">Chat mới</a>
+        <a href="/app/abc123">Duplicate ignored</a>
+      </nav>
+      <input-area-v2>
+        <rich-textarea>
+          <div id="composer" class="ql-editor" contenteditable="true" role="textbox"></div>
+        </rich-textarea>
+      </input-area-v2>
+    `;
+
+    const qsaSpy = vi.spyOn(document, 'querySelectorAll');
+    expect(extractChatTitle('abc123', document)).toBe('Phân tích kiến trúc');
+    expect(extractChatTitle('missing', document)).toBe('Thử Nghiệm Kết Thúc');
+
+    const health = checkSelectorHealth(document);
+    expect(health.composer.ok).toBe(true);
+
+    const sidebar = readSidebarChatTitles(document);
+    expect(sidebar.skippedTyping).toBe(false);
+    expect(sidebar.linkCount).toBe(5);
+    expect(sidebar.entries).toEqual([
+      { chatId: 'abc123', title: 'Phân tích kiến trúc' },
+      { chatId: 'def456', title: 'Thiết kế DB' },
+    ]);
+
+    const wildcardCalls = qsaSpy.mock.calls.filter(([selector]) => selector === '*');
+    expect(wildcardCalls).toHaveLength(0);
+  });
+
+  it('skips readSidebarChatTitles while user is actively typing in composer', () => {
+    vi.useFakeTimers();
+    document.body.innerHTML = `
+      <nav><a href="/app/abc123">Sidebar Chat</a></nav>
+      <infinite-scroller data-test-id="chat-history-container"></infinite-scroller>
+      <input-area-v2>
+        <rich-textarea>
+          <div id="composer" class="ql-editor" contenteditable="true" role="textbox"></div>
+        </rich-textarea>
+      </input-area-v2>
+    `;
+
+    const disconnect = mountInlineCheckpointButtons(vi.fn(), document);
+    document.getElementById('composer')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true }));
+
+    const duringTyping = readSidebarChatTitles(document);
+    expect(duringTyping.skippedTyping).toBe(true);
+    expect(duringTyping.entries).toEqual([]);
+
+    vi.advanceTimersByTime(1100);
+    const afterTyping = readSidebarChatTitles(document);
+    expect(afterTyping.skippedTyping).toBe(false);
+    expect(afterTyping.entries).toEqual([{ chatId: 'abc123', title: 'Sidebar Chat' }]);
+
+    disconnect();
+  });
+
+  it('excludes chat-window-content from observer targets so composer typing never triggers history observer', async () => {
+    vi.useFakeTimers();
+    document.body.innerHTML = `
+      <chat-window-content id="wrapper">
+        <input-area-v2>
+          <rich-textarea>
+            <div id="composer" class="ql-editor" contenteditable="true" role="textbox"></div>
+          </rich-textarea>
+        </input-area-v2>
+      </chat-window-content>
+    `;
+
+    const observeSpy = vi.spyOn(MutationObserver.prototype, 'observe');
+    const disconnect = mountInlineCheckpointButtons(vi.fn(), document);
+
+    const observedTargets = observeSpy.mock.calls.map(([target]) => target);
+    expect(observedTargets).not.toContain(document.getElementById('wrapper'));
+    disconnect();
+  });
+
+  it('self-disposes mountInlineCheckpointButtons when isContextAlive returns false', () => {
+    document.body.innerHTML = `
+      <infinite-scroller data-test-id="chat-history-container">
+        <model-response>
+          <message-content><div class="markdown"><p>Reply</p></div></message-content>
+          <message-actions><div class="buttons-container-v2"><button aria-label="Copy">C</button></div></message-actions>
+        </model-response>
+      </infinite-scroller>
+    `;
+
+    let alive = true;
+    const onCapture = vi.fn();
+    const onInvalidated = vi.fn();
+    const disconnect = mountInlineCheckpointButtons(onCapture, document, {
+      isContextAlive: () => alive,
+      onContextInvalidated: onInvalidated,
+    });
+
+    const btn = document.querySelector('[data-gp-checkpoint-btn="true"]') as HTMLButtonElement;
+    expect(btn).not.toBeNull();
+
+    alive = false;
+    btn.click();
+
+    expect(onCapture).not.toHaveBeenCalled();
+    expect(onInvalidated).toHaveBeenCalledTimes(1);
+    disconnect();
   });
 });

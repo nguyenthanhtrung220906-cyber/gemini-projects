@@ -61,6 +61,29 @@ export interface CapturedChatRecord {
   capturedAt: number;
 }
 
+export interface ChatTitleUpdateItem {
+  id: string;
+  projectId: string;
+  chatId: string;
+  title: string;
+}
+
+export interface SidebarChatTitleEntry {
+  chatId: string;
+  title: string;
+}
+
+export type ReadSidebarTitlesResponse =
+  | { ok: true; entries: SidebarChatTitleEntry[]; skippedTyping: boolean; linkCount: number }
+  | { ok: false; error?: string };
+
+export interface SyncSidebarTitlesResponse {
+  ok: boolean;
+  updatedCount?: number;
+  linkCount?: number;
+  throttled?: boolean;
+}
+
 export interface PendingCheckpointDraft {
   id: string;
   markdown: string;
@@ -209,6 +232,9 @@ export type ExtensionMessage =
   | { type: 'GET_GEMINI_TYPOGRAPHY' }
   | { type: 'ACTIVE_TAB_CHANGED'; chatId: string | null; isGemini: boolean }
   | { type: 'GET_CHAT_TITLE'; chatId?: string }
+  | { type: 'READ_SIDEBAR_CHAT_TITLES' }
+  | { type: 'SYNC_SIDEBAR_CHAT_TITLES' }
+  | { type: 'CHAT_TITLES_UPDATED'; updates: ChatTitleUpdateItem[] }
   | { type: 'GET_ACTIVE_GEMINI_CHAT' }
   | { type: 'INSERT_CHECKPOINT_PROMPT'; prompt: string }
   | { type: 'CAPTURE_LATEST_RESPONSE' }

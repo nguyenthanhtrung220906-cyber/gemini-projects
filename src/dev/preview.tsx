@@ -118,6 +118,8 @@ function installMockChrome() {
             };
           case 'INSERT_CHECKPOINT_PROMPT':
             return { ok: true };
+          case 'SYNC_SIDEBAR_CHAT_TITLES':
+            return { ok: true, updatedCount: 0 };
           case 'CAPTURE_LATEST_RESPONSE':
             return {
               ok: true,

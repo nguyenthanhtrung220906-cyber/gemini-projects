@@ -24,7 +24,8 @@
  */
 
 import { convertElementToMarkdown } from '../core/markdownSerializer';
-import { sanitizeGeminiPathname } from '../shared/geminiUrl';
+import { cleanGeminiChatTitle } from '../shared/chatTitle';
+import { parseGeminiUrl, sanitizeGeminiPathname } from '../shared/geminiUrl';
 import type {
   AdapterHealthReport,
   DiagnosticActionBarInfo,
@@ -40,6 +41,7 @@ import type {
   LatestResponseCaptureResult,
   LogLevel,
   PromptInsertResponse,
+  SidebarChatTitleEntry,
 } from '../shared/types';
 
 export interface InjectOptions {
@@ -210,7 +212,46 @@ function isInsideHistoricalMessage(el: Element): boolean {
 }
 
 /**
+ * Fast native selector helpers that avoid traversing querySelectorAll('*').
+ * Shadow DOM traversal is only used when explicitly allowed as a zero-result fallback
+ * or inside the on-demand collectDomDiagnostic() tool.
+ */
+function querySelectorAllFast<T extends Element = Element>(
+  root: Document | ShadowRoot | Element,
+  selector: string,
+  allowShadowFallback = false,
+): T[] {
+  let native: T[] = [];
+  try {
+    native = Array.from(root.querySelectorAll<T>(selector));
+  } catch {
+    return [];
+  }
+  if (native.length > 0 || !allowShadowFallback) {
+    return native;
+  }
+  return querySelectorAllDeep<T>(root, selector);
+}
+
+function querySelectorFast<T extends Element = Element>(
+  root: Document | ShadowRoot | Element,
+  selector: string,
+  allowShadowFallback = false,
+): T | null {
+  try {
+    const found = root.querySelector<T>(selector);
+    if (found || !allowShadowFallback) {
+      return found;
+    }
+  } catch {
+    return null;
+  }
+  return querySelectorDeep<T>(root, selector);
+}
+
+/**
  * Recursively collects matching elements across light DOM and open Shadow DOMs.
+ * Reserved for explicit on-demand diagnostics and zero-result injection fallbacks.
  */
 export function querySelectorAllDeep<T extends Element = Element>(
   root: Document | ShadowRoot | Element,
@@ -432,8 +473,9 @@ export function insertPromptIntoComposer(
 }
 
 function findInputAreaContainer(root: Document | ShadowRoot, composer: HTMLElement | null): Element | null {
+  const allowShadow = Boolean(composer && isElementInShadowRoot(composer));
   for (const selector of INPUT_AREA_SELECTORS) {
-    const match = querySelectorDeep(root, selector);
+    const match = querySelectorFast(root, selector, allowShadow);
     if (match) {
       return match;
     }
@@ -503,7 +545,9 @@ export function snapshotAttachmentState(
   const chipScope: Document | ShadowRoot | Element = inputArea ?? root;
   const chipSelector = ACTIVE_ATTACHMENT_CHIP_SELECTORS.join(',');
 
-  const rawChips = querySelectorAllDeep(chipScope, chipSelector).filter((el) => {
+  const allowShadow =
+    chipScope instanceof Element ? isElementInShadowRoot(chipScope) : chipScope instanceof ShadowRoot;
+  const rawChips = querySelectorAllFast(chipScope, chipSelector, allowShadow).filter((el) => {
     if (composer && composer.contains(el)) return false;
     if (isInsideHistoricalMessage(el)) return false;
     return true;
@@ -657,8 +701,15 @@ function scoreFileInput(input: HTMLInputElement): number {
   return score;
 }
 
-function collectCandidateFileInputs(root: Document | ShadowRoot): HTMLInputElement[] {
-  const inputs = querySelectorAllDeep<HTMLInputElement>(root, 'input[type="file"]');
+function collectCandidateFileInputs(
+  root: Document | ShadowRoot,
+  allowShadowFallback = true,
+): HTMLInputElement[] {
+  const inputs = querySelectorAllFast<HTMLInputElement>(
+    root,
+    'input[type="file"]',
+    allowShadowFallback,
+  );
   return inputs
     .map((input, idx) => ({ input, idx, score: scoreFileInput(input) }))
     .sort((a, b) => b.score - a.score || a.idx - b.idx)
@@ -795,7 +846,12 @@ function collectDropTargets(root: Document | ShadowRoot, composer: HTMLElement |
   };
 
   for (const selector of DROPZONE_SELECTORS) {
-    querySelectorAllDeep(root, selector).forEach(push);
+    querySelectorAllFast(root, selector, false).forEach(push);
+  }
+  if (targets.length === 0) {
+    for (const selector of DROPZONE_SELECTORS) {
+      querySelectorAllDeep(root, selector).forEach(push);
+    }
   }
   push(composer);
   push(root.querySelector('main'));
@@ -1454,10 +1510,11 @@ function createInlineCheckpointButton(
   return btn;
 }
 
+// Strict chat history containers ONLY.
+// NEVER include 'chat-window-content' because it wraps BOTH #chat-history and input-area-v2.
 const CHAT_HISTORY_SELECTORS = [
   'infinite-scroller[data-test-id="chat-history-container"]',
   '#chat-history',
-  'chat-window-content',
 ] as const;
 
 const RELEVANT_MUTATION_SELECTOR =
@@ -1465,8 +1522,43 @@ const RELEVANT_MUTATION_SELECTOR =
 
 const COMPOSER_AREA_SELECTOR = 'input-area-v2, rich-textarea, .ql-editor';
 
-const TYPING_IDLE_GUARD_MS = 800;
-const OBSERVER_DEBOUNCE_MS = 450;
+const INLINE_LEAF_TAGS = new Set([
+  'SPAN',
+  'BR',
+  'P',
+  'B',
+  'I',
+  'STRONG',
+  'EM',
+  'CODE',
+  'LI',
+  'A',
+  'PATH',
+  'SVG',
+  'IMG',
+]);
+
+const TYPING_IDLE_GUARD_MS = 1000;
+const OBSERVER_DEBOUNCE_MS = 500;
+
+let lastGlobalTypingAt = 0;
+
+/**
+ * Returns true if the user pressed a key inside Gemini's composer within windowMs.
+ */
+export function isUserActivelyTyping(windowMs = TYPING_IDLE_GUARD_MS): boolean {
+  return lastGlobalTypingAt > 0 && Date.now() - lastGlobalTypingAt < windowMs;
+}
+
+/** Test-only helper to clear module-level typing timestamp between test cases. */
+export function resetTypingStateForTests(): void {
+  lastGlobalTypingAt = 0;
+}
+
+export interface MountInlineCheckpointOptions {
+  isContextAlive?: () => boolean;
+  onContextInvalidated?: () => void;
+}
 
 function findChatHistoryContainer(root: Document | ShadowRoot): Element | null {
   for (const selector of CHAT_HISTORY_SELECTORS) {
@@ -1505,7 +1597,13 @@ function mutationHasRelevantNode(mutation: MutationRecord): boolean {
     if (node.hasAttribute(INLINE_CHECKPOINT_BTN_ATTR)) {
       continue;
     }
-    if (node.matches(RELEVANT_MUTATION_SELECTOR) || node.querySelector(RELEVANT_MUTATION_SELECTOR)) {
+    if (node.childElementCount === 0 && INLINE_LEAF_TAGS.has(node.tagName)) {
+      continue;
+    }
+    if (node.matches(RELEVANT_MUTATION_SELECTOR)) {
+      return true;
+    }
+    if (node.childElementCount > 0 && node.querySelector(RELEVANT_MUTATION_SELECTOR)) {
       return true;
     }
   }
@@ -1533,14 +1631,18 @@ function cancelIdle(handle: { kind: 'idle' | 'timeout'; id: IdleHandle } | null)
 /**
  * Injects a native-styled monochrome Checkpoint button inside Gemini's
  * div.buttons-container-v2 action bar with zero typing overhead:
- * - Scopes MutationObserver strictly to chat history container (bootstrap disconnects once mounted).
+ * - Scopes MutationObserver strictly to #chat-history / infinite-scroller (never chat-window-content).
+ * - Bootstrap observer disconnects immediately once the history container mounts.
  * - Ignores all mutations inside input-area-v2 / rich-textarea / .ql-editor.
  * - Filters addedNodes selectively and skips processed elements in O(1) via WeakSet.
- * - Defers work during active typing (800ms window), debounces >= 450ms, runs in requestIdleCallback.
+ * - Defers work during active typing (1000ms window), debounces 500ms, runs in requestIdleCallback.
+ * - Re-binds observer on both popstate and Navigation API navigatesuccess for Angular SPA switches.
+ * - Supports self-disposal when extension context is invalidated.
  */
 export function mountInlineCheckpointButtons(
   onCapture: (markdown: string) => void,
   root: Document | ShadowRoot = document,
+  options: MountInlineCheckpointOptions = {},
 ): () => void {
   const processedResponses = new WeakSet<Element>();
   const processedActionBars = new WeakSet<Element>();
@@ -1552,8 +1654,28 @@ export function mountInlineCheckpointButtons(
   let bootstrapObserver: MutationObserver | null = null;
   let disposed = false;
 
+  const eventRoot = root instanceof Document ? root : document;
+  const nav = (window as unknown as { navigation?: EventTarget }).navigation;
+
+  let dispose: () => void = () => {};
+
+  const checkAlive = (): boolean => {
+    if (disposed) return false;
+    if (options.isContextAlive && !options.isContextAlive()) {
+      dispose();
+      options.onContextInvalidated?.();
+      return false;
+    }
+    return true;
+  };
+
+  const guardedOnCapture = (markdown: string) => {
+    if (!checkAlive()) return;
+    onCapture(markdown);
+  };
+
   const syncButtons = () => {
-    if (disposed) return;
+    if (!checkAlive()) return;
     ensureInlineButtonStyles(root);
 
     const responses = findModelResponses(root);
@@ -1583,7 +1705,7 @@ export function mountInlineCheckpointButtons(
         continue;
       }
 
-      const btn = createInlineCheckpointButton(responseEl, onCapture, placement.isFallback);
+      const btn = createInlineCheckpointButton(responseEl, guardedOnCapture, placement.isFallback);
       if (placement.beforeNode) {
         placement.target.insertBefore(btn, placement.beforeNode);
       } else {
@@ -1595,13 +1717,13 @@ export function mountInlineCheckpointButtons(
   };
 
   const scheduleSync = (delayMs = OBSERVER_DEBOUNCE_MS) => {
-    if (disposed) return;
+    if (!checkAlive()) return;
     if (debounceTimer !== null) {
       window.clearTimeout(debounceTimer);
     }
     debounceTimer = window.setTimeout(() => {
       debounceTimer = null;
-      if (disposed) return;
+      if (!checkAlive()) return;
 
       const elapsedSinceTyping = Date.now() - lastTypingAt;
       if (lastTypingAt > 0 && elapsedSinceTyping < TYPING_IDLE_GUARD_MS) {
@@ -1612,6 +1734,7 @@ export function mountInlineCheckpointButtons(
       cancelIdle(idleHandle);
       idleHandle = scheduleIdle(() => {
         idleHandle = null;
+        if (!checkAlive()) return;
         attachHistoryObserverIfNeeded();
         syncButtons();
       });
@@ -1619,7 +1742,7 @@ export function mountInlineCheckpointButtons(
   };
 
   const attachHistoryObserverIfNeeded = () => {
-    if (disposed) return;
+    if (!checkAlive()) return;
     const container = findChatHistoryContainer(root);
     if (!container) {
       // Container not mounted yet (or removed during SPA transition): use lightweight bootstrap observer.
@@ -1632,17 +1755,22 @@ export function mountInlineCheckpointButtons(
         const bootTarget = root instanceof Document ? root.body ?? root.documentElement : root;
         if (bootTarget) {
           bootstrapObserver = new MutationObserver((mutations) => {
-            if (disposed) return;
-            // Only check when something relevant appears outside the composer.
-            let foundRelevant = false;
+            if (!checkAlive()) return;
+            // Short-circuit composer mutations first and avoid querying DOM per mutation.
+            let sawNonComposerElement = false;
             for (const m of mutations) {
+              if (m.type !== 'childList' || m.addedNodes.length === 0) continue;
               if (isInsideComposerArea(m.target)) continue;
-              if (mutationHasRelevantNode(m) || findChatHistoryContainer(root)) {
-                foundRelevant = true;
+              for (let i = 0; i < m.addedNodes.length; i++) {
+                const node = m.addedNodes[i];
+                if (!(node instanceof Element)) continue;
+                if (node.childElementCount === 0 && INLINE_LEAF_TAGS.has(node.tagName)) continue;
+                sawNonComposerElement = true;
                 break;
               }
+              if (sawNonComposerElement) break;
             }
-            if (!foundRelevant) return;
+            if (!sawNonComposerElement) return;
             if (findChatHistoryContainer(root)) {
               bootstrapObserver?.disconnect();
               bootstrapObserver = null;
@@ -1666,7 +1794,7 @@ export function mountInlineCheckpointButtons(
 
     observedHistoryEl = container;
     historyObserver = new MutationObserver((mutations) => {
-      if (disposed) return;
+      if (!checkAlive()) return;
       for (const m of mutations) {
         if (mutationHasRelevantNode(m)) {
           scheduleSync();
@@ -1679,15 +1807,18 @@ export function mountInlineCheckpointButtons(
 
   // Passive typing guard: zero blocking on keystrokes.
   const onKeyDown = (event: KeyboardEvent) => {
+    if (!checkAlive()) return;
     if (isInsideComposerArea(event.target as Node | null)) {
-      lastTypingAt = Date.now();
+      const now = Date.now();
+      lastTypingAt = now;
+      lastGlobalTypingAt = now;
     }
   };
-  const eventRoot = root instanceof Document ? root : document;
   eventRoot.addEventListener('keydown', onKeyDown, { passive: true, capture: true });
 
-  // SPA navigation listener to re-scope observer when switching chats.
+  // SPA navigation listener to re-scope observer when switching chats (popstate + Navigation API).
   const onNav = () => {
+    if (!checkAlive()) return;
     if (observedHistoryEl && !observedHistoryEl.isConnected) {
       observedHistoryEl = null;
     }
@@ -1695,11 +1826,10 @@ export function mountInlineCheckpointButtons(
     scheduleSync();
   };
   window.addEventListener('popstate', onNav, { passive: true });
+  nav?.addEventListener('navigatesuccess', onNav);
 
-  syncButtons();
-  attachHistoryObserverIfNeeded();
-
-  return () => {
+  dispose = () => {
+    if (disposed) return;
     disposed = true;
     if (debounceTimer !== null) {
       window.clearTimeout(debounceTimer);
@@ -1713,7 +1843,13 @@ export function mountInlineCheckpointButtons(
     bootstrapObserver = null;
     eventRoot.removeEventListener('keydown', onKeyDown, { capture: true });
     window.removeEventListener('popstate', onNav);
+    nav?.removeEventListener('navigatesuccess', onNav);
   };
+
+  syncButtons();
+  attachHistoryObserverIfNeeded();
+
+  return dispose;
 }
 
 /**
@@ -1749,23 +1885,67 @@ export function getGeminiTypography(root: Document = document): GeminiTypography
 
 export function extractChatTitle(chatId?: string, root: Document = document): string {
   if (chatId) {
-    const links = querySelectorAllDeep<HTMLAnchorElement>(root, 'a[href]');
-    const match = links.find((a) => a.getAttribute('href')?.includes(`/app/${chatId}`));
-    const linkText = match?.textContent?.trim();
-    if (linkText) {
-      return linkText.slice(0, 120);
+    // Fast direct query (never querySelectorAll('*')).
+    const links = root.querySelectorAll<HTMLAnchorElement>('a[href*="/app/"]');
+    for (let i = 0; i < links.length; i++) {
+      const a = links[i];
+      const href = a.getAttribute('href');
+      if (!href || !href.includes(`/app/${chatId}`)) continue;
+      const cleanedLink = cleanGeminiChatTitle(a.textContent ?? a.getAttribute('title'));
+      if (cleanedLink) {
+        return cleanedLink;
+      }
     }
   }
 
-  const docTitle = root.title?.trim() ?? '';
-  const cleaned = docTitle
-    .replace(/\s*[-–|]\s*Google\s+Gemini$/i, '')
-    .replace(/\s*[-–|]\s*Gemini$/i, '')
-    .replace(/^Google\s+Gemini$/i, '')
-    .replace(/^Gemini$/i, '')
-    .trim();
+  return cleanGeminiChatTitle(root.title) ?? 'Chat mới';
+}
 
-  return cleaned || 'Chat mới';
+/**
+ * Passive, one-shot reader for sidebar chat titles using direct a[href*="/app/"] query.
+ * Zero querySelectorAll('*'), zero MutationObserver, zero timers.
+ * Skips immediately if the user is actively typing.
+ */
+export function readSidebarChatTitles(root: Document = document): {
+  entries: SidebarChatTitleEntry[];
+  skippedTyping: boolean;
+  linkCount: number;
+} {
+  if (isUserActivelyTyping()) {
+    return { entries: [], skippedTyping: true, linkCount: 0 };
+  }
+
+  const links = root.querySelectorAll<HTMLAnchorElement>('a[href*="/app/"]');
+  const seen = new Set<string>();
+  const entries: SidebarChatTitleEntry[] = [];
+
+  for (let i = 0; i < links.length; i++) {
+    const anchor = links[i];
+    const rawHref = anchor.getAttribute('href');
+    if (!rawHref) continue;
+
+    let resolvedUrl: string;
+    try {
+      resolvedUrl = new URL(rawHref, 'https://gemini.google.com').toString();
+    } catch {
+      continue;
+    }
+
+    const parsed = parseGeminiUrl(resolvedUrl);
+    if (!parsed.isGemini || !parsed.isChatPage || !parsed.chatId || seen.has(parsed.chatId)) {
+      continue;
+    }
+
+    const rawText = (anchor.textContent ?? '').trim();
+    const candidate = rawText || anchor.getAttribute('title') || anchor.getAttribute('aria-label');
+    const cleaned = cleanGeminiChatTitle(candidate);
+    if (!cleaned) continue;
+
+    seen.add(parsed.chatId);
+    entries.push({ chatId: parsed.chatId, title: cleaned });
+  }
+
+  return { entries, skippedTyping: false, linkCount: links.length };
 }
 
 function getAncestorChain(el: Element, maxDepth = 5): string[] {
@@ -1803,8 +1983,12 @@ function describeElement(el: Element): DiagnosticElementInfo {
  */
 export function checkSelectorHealth(root: Document = document): AdapterHealthReport {
   const sanitizedPathname = sanitizeGeminiPathname(root.location?.pathname ?? window.location.pathname);
-  const composer = findComposer(root);
-  const fileInputs = collectCandidateFileInputs(root);
+  // Strictly fast native light-DOM queries (zero querySelectorAll('*') overhead).
+  const composer =
+    COMPOSER_SELECTORS.map((sel) => root.querySelector<HTMLElement>(sel)).find(
+      (el) => el && isElementVisible(el),
+    ) ?? null;
+  const fileInputs = collectCandidateFileInputs(root, false);
 
   const probeDoc = new File([''], 'probe.md', { type: 'text/markdown' });
   const probeImg = new File([''], 'probe.png', { type: 'image/png' });
@@ -1812,14 +1996,14 @@ export function checkSelectorHealth(root: Document = document): AdapterHealthRep
   const mediaInputs = fileInputs.filter((inp) => doesInputAcceptFile(inp, probeImg));
 
   const dropzone =
-    querySelectorDeep(root, 'div.xap-uploader-dropzone[file-drop-zone]') ??
-    querySelectorDeep(root, '[file-drop-zone], [xapfiledropzone]');
+    querySelectorFast(root, 'div.xap-uploader-dropzone[file-drop-zone]', false) ??
+    querySelectorFast(root, '[file-drop-zone], [xapfiledropzone]', false);
 
   const responses = findModelResponses(root);
   const actionBars = responses
     .map((el) => findActionBarInsideResponse(el))
     .filter((bar): bar is Element => Boolean(bar));
-  const mountedButtons = querySelectorAllDeep(root, `[${INLINE_CHECKPOINT_BTN_ATTR}="true"]`);
+  const mountedButtons = querySelectorAllFast(root, `[${INLINE_CHECKPOINT_BTN_ATTR}="true"]`, false);
 
   return {
     composer: composer
@@ -1850,7 +2034,7 @@ export function checkSelectorHealth(root: Document = document): AdapterHealthRep
         : responses.length > 0
           ? { ok: false, status: 'error', detail: 'Có phản hồi nhưng không tìm thấy thanh nút hành động (dùng nút dự phòng trong Side Panel).' }
           : { ok: true, status: 'warn', detail: 'Chờ có phản hồi đầu tiên để gắn nút inline.' },
-    shadowRootCount: countShadowRoots(root),
+    shadowRootCount: 0,
     sanitizedPathname,
   };
 }

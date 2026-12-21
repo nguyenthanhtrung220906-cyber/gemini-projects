@@ -107,6 +107,15 @@ export default function App() {
   const [showBundlePreview, setShowBundlePreview] = useState(false);
   const [checkpointDraft, setCheckpointDraft] = useState<PendingCheckpointDraft | null>(null);
 
+  // Refs to keep background IPC listeners stable without re-fetching runtime state on project switches.
+  const activeProjectIdRef = useRef<string | null>(activeProjectId);
+  const typographySyncedRef = useRef(false);
+  const lastSidebarSyncRef = useRef(0);
+
+  useEffect(() => {
+    activeProjectIdRef.current = activeProjectId;
+  }, [activeProjectId]);
+
   const activeProject = useMemo(
     () => projects.find((p) => p.id === activeProjectId) ?? null,
     [projects, activeProjectId],
@@ -181,8 +190,10 @@ export default function App() {
     chrome.storage?.local.set({ [STORAGE_THEME_KEY]: next }).catch(() => {});
   }, []);
 
-  // One-time read-only font sync with active Gemini tab
+  // One-time read-only font sync with active Gemini tab (at most once per Side Panel session)
   useEffect(() => {
+    if (typographySyncedRef.current) return;
+    typographySyncedRef.current = true;
     chrome.runtime
       .sendMessage({ type: 'GET_GEMINI_TYPOGRAPHY' } satisfies ExtensionMessage)
       .then((resp: GeminiTypographyResponse | undefined) => {
@@ -238,7 +249,7 @@ export default function App() {
     void loadProjectDetails(activeProjectId);
   }, [activeProjectId, loadProjectDetails]);
 
-  // Hydrate runtime state & subscribe to live background events (zero polling)
+  // Hydrate runtime state & subscribe to live background events (zero polling, single subscription)
   useEffect(() => {
     chrome.runtime
       .sendMessage({ type: 'GET_RUNTIME_STATE' } satisfies ExtensionMessage)
@@ -269,16 +280,33 @@ export default function App() {
       } else if (message.type === 'ACTIVE_TAB_CHANGED') {
         setActiveTabChatId(message.chatId);
       } else if (message.type === 'CHAT_CAPTURED') {
-        if (message.chat.projectId === activeProjectId) {
-          void loadProjectDetails(activeProjectId);
+        const currentProjId = activeProjectIdRef.current;
+        if (message.chat.projectId === currentProjId) {
+          void loadProjectDetails(currentProjId);
         }
         showToast(`Đã lưu "${message.chat.title}"`);
+      } else if (message.type === 'CHAT_TITLES_UPDATED') {
+        const currentProjId = activeProjectIdRef.current;
+        if (currentProjId && message.updates.some((u) => u.projectId === currentProjId)) {
+          void loadProjectDetails(currentProjId);
+        }
       }
     };
 
     chrome.runtime.onMessage.addListener(listener);
     return () => chrome.runtime.onMessage.removeListener(listener);
-  }, [activeProjectId, loadProjectDetails, showToast]);
+  }, [loadProjectDetails, showToast]);
+
+  // Passive one-shot sidebar title sync when Chats tab opens (throttled >= 15s)
+  useEffect(() => {
+    if (viewMode !== 'main' || activeTab !== 'chats') return;
+    const nowMs = Date.now();
+    if (nowMs - lastSidebarSyncRef.current < 15_000) return;
+    lastSidebarSyncRef.current = nowMs;
+    chrome.runtime
+      .sendMessage({ type: 'SYNC_SIDEBAR_CHAT_TITLES' } satisfies ExtensionMessage)
+      .catch(() => {});
+  }, [viewMode, activeTab]);
 
   // Countdown tick while waiting for first message
   useEffect(() => {

@@ -1,5 +1,7 @@
 import { DEFAULT_CHECKPOINT_PROMPT } from '../core/checkpointPrompt';
+import { cleanGeminiChatTitle } from '../shared/chatTitle';
 import { normalizeGeminiChatUrl } from '../shared/geminiUrl';
+import type { ChatTitleUpdateItem } from '../shared/types';
 import {
   db,
   type GeminiProjectsDB,
@@ -226,7 +228,8 @@ export async function upsertProjectChat(
 ): Promise<{ record: ProjectChatRecord; created: boolean }> {
   const canonicalUrl = normalizeGeminiChatUrl(input.url) ?? input.url;
   const now = Date.now();
-  const cleanedTitle = input.title.trim() || 'Chat mới';
+  const cleanedIncoming = cleanGeminiChatTitle(input.title);
+  const rawTrimmed = input.title.trim() || 'Chat mới';
 
   return database.transaction('rw', database.chats, database.projects, async () => {
     const existing = await database.chats
@@ -235,8 +238,14 @@ export async function upsertProjectChat(
       .first();
 
     if (existing) {
-      const nextTitle =
-        cleanedTitle !== 'Chat mới' || !existing.title ? cleanedTitle : existing.title;
+      let nextTitle = existing.title;
+      if (existing.isCustomTitle !== true) {
+        if (cleanedIncoming) {
+          nextTitle = cleanedIncoming;
+        } else if (!existing.title) {
+          nextTitle = rawTrimmed;
+        }
+      }
       const updated: ProjectChatRecord = {
         ...existing,
         url: canonicalUrl,
@@ -253,7 +262,8 @@ export async function upsertProjectChat(
       projectId: input.projectId,
       chatId: input.chatId,
       url: canonicalUrl,
-      title: cleanedTitle,
+      title: cleanedIncoming ?? rawTrimmed,
+      isCustomTitle: false,
       createdAt: now,
       updatedAt: now,
     };
@@ -270,7 +280,96 @@ export async function renameProjectChat(
 ): Promise<void> {
   const trimmed = title.trim();
   if (!trimmed) return;
-  await database.chats.update(id, { title: trimmed, updatedAt: Date.now() });
+  await database.chats.update(id, {
+    title: trimmed,
+    isCustomTitle: true,
+    updatedAt: Date.now(),
+  });
+}
+
+/**
+ * Updates linked chat records matching chatId with a cleaned auto-synced title.
+ * Never overwrites titles explicitly renamed by the user (isCustomTitle === true).
+ */
+export async function syncChatTitleByChatId(
+  chatId: string,
+  rawTitle: string,
+  database: GeminiProjectsDB = db,
+): Promise<ChatTitleUpdateItem[]> {
+  const cleaned = cleanGeminiChatTitle(rawTitle);
+  if (!chatId || !cleaned) {
+    return [];
+  }
+
+  const now = Date.now();
+  return database.transaction('rw', database.chats, async () => {
+    const matches = await database.chats.where('chatId').equals(chatId).toArray();
+    const updates: ChatTitleUpdateItem[] = [];
+
+    for (const row of matches) {
+      if (row.isCustomTitle === true || row.title === cleaned) {
+        continue;
+      }
+      await database.chats.update(row.id, { title: cleaned, updatedAt: now });
+      updates.push({
+        id: row.id,
+        projectId: row.projectId,
+        chatId: row.chatId,
+        title: cleaned,
+      });
+    }
+
+    return updates;
+  });
+}
+
+/**
+ * Batch-updates linked chat records from passive sidebar title entries.
+ * Never overwrites titles explicitly renamed by the user (isCustomTitle === true).
+ */
+export async function syncMultipleChatTitles(
+  entries: Array<{ chatId: string; title: string }>,
+  database: GeminiProjectsDB = db,
+): Promise<ChatTitleUpdateItem[]> {
+  const cleanedMap = new Map<string, string>();
+  for (const entry of entries) {
+    if (!entry.chatId || cleanedMap.has(entry.chatId)) continue;
+    const cleaned = cleanGeminiChatTitle(entry.title);
+    if (cleaned) {
+      cleanedMap.set(entry.chatId, cleaned);
+    }
+  }
+
+  if (cleanedMap.size === 0) {
+    return [];
+  }
+
+  const chatIds = Array.from(cleanedMap.keys());
+  const now = Date.now();
+
+  return database.transaction('rw', database.chats, async () => {
+    const rows = await database.chats.where('chatId').anyOf(chatIds).toArray();
+    const updates: ChatTitleUpdateItem[] = [];
+
+    for (const row of rows) {
+      if (row.isCustomTitle === true) {
+        continue;
+      }
+      const nextTitle = cleanedMap.get(row.chatId);
+      if (!nextTitle || row.title === nextTitle) {
+        continue;
+      }
+      await database.chats.update(row.id, { title: nextTitle, updatedAt: now });
+      updates.push({
+        id: row.id,
+        projectId: row.projectId,
+        chatId: row.chatId,
+        title: nextTitle,
+      });
+    }
+
+    return updates;
+  });
 }
 
 export async function deleteProjectChat(

@@ -10,6 +10,7 @@ import {
   listProjectChats,
   listProjects,
   listSources,
+  renameProjectChat,
   setCheckpointPrompt,
   setMaxAttachments,
   upsertProjectChat,
@@ -68,7 +69,7 @@ describe('backup engine', () => {
       dbA,
     );
 
-    await upsertProjectChat(
+    const createdChat = await upsertProjectChat(
       {
         projectId: proj.id,
         chatId: 'chat123',
@@ -77,6 +78,7 @@ describe('backup engine', () => {
       },
       dbA,
     );
+    await renameProjectChat(createdChat.record.id, 'Chat A Custom', dbA);
     await setMaxAttachments(8, dbA);
     await setCheckpointPrompt('Prompt tùy chỉnh', dbA);
 
@@ -108,6 +110,8 @@ describe('backup engine', () => {
 
     const restoredChats = await listProjectChats(restoredProjects[0].id, dbB);
     expect(restoredChats[0].url).toBe('https://gemini.google.com/app/chat123');
+    expect(restoredChats[0].title).toBe('Chat A Custom');
+    expect(restoredChats[0].isCustomTitle).toBe(true);
     expect(await getMaxAttachments(dbB)).toBe(8);
     expect(await getCheckpointPrompt(dbB)).toBe('Prompt tùy chỉnh');
   });
@@ -177,5 +181,35 @@ describe('backup engine', () => {
         }),
       ).ok,
     ).toBe(false);
+
+    // Rejects invalid non-boolean isCustomTitle on chats.
+    expect(
+      validateBackupJson(
+        JSON.stringify({
+          app: BACKUP_APP_ID,
+          schemaVersion: BACKUP_SCHEMA_VERSION,
+          scope: 'all',
+          exportedAt: '2026-12-21T00:00:00Z',
+          projects: [{ id: 'p1', name: 'P', instructions: '' }],
+          sources: [],
+          chats: [{ id: 'c1', projectId: 'p1', chatId: 'abc', url: 'https://gemini.google.com/app/abc', title: 'T', isCustomTitle: 'yes' }],
+        }),
+      ).ok,
+    ).toBe(false);
+
+    // Legacy backups without isCustomTitle remain valid.
+    expect(
+      validateBackupJson(
+        JSON.stringify({
+          app: BACKUP_APP_ID,
+          schemaVersion: BACKUP_SCHEMA_VERSION,
+          scope: 'all',
+          exportedAt: '2026-12-21T00:00:00Z',
+          projects: [{ id: 'p1', name: 'P', instructions: '' }],
+          sources: [],
+          chats: [{ id: 'c1', projectId: 'p1', chatId: 'abc', url: 'https://gemini.google.com/app/abc', title: 'Legacy' }],
+        }),
+      ).ok,
+    ).toBe(true);
   });
 });

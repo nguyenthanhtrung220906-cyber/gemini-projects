@@ -16,6 +16,8 @@ import {
   resetCheckpointPrompt,
   saveCheckpointWithRollingArchive,
   setCheckpointPrompt,
+  syncChatTitleByChatId,
+  syncMultipleChatTitles,
   toggleSourceEnabled,
   updateProject,
   upsertProjectChat,
@@ -172,8 +174,72 @@ describe('Dexie repository', () => {
     await renameProjectChat(chats[0].id, 'PoC Milestone 1', database);
     chats = await listProjectChats(proj.id, database);
     expect(chats[0].title).toBe('PoC Milestone 1');
+    expect(chats[0].isCustomTitle).toBe(true);
+
+    // Upserting again must never overwrite a user-renamed title.
+    const third = await upsertProjectChat(
+      {
+        projectId: proj.id,
+        chatId: '5342afaf97f83ec2',
+        url: 'https://gemini.google.com/u/1/app/5342afaf97f83ec2',
+        title: 'Auto Generated Title',
+      },
+      database,
+    );
+    expect(third.record.title).toBe('PoC Milestone 1');
 
     await deleteProjectChat(chats[0].id, database);
     expect(await listProjectChats(proj.id, database)).toHaveLength(0);
+  });
+
+  it('auto-syncs titles via syncChatTitleByChatId and syncMultipleChatTitles while protecting isCustomTitle', async () => {
+    const proj = await createProject({ name: 'Delta' }, database);
+
+    const autoChat = await upsertProjectChat(
+      {
+        projectId: proj.id,
+        chatId: 'auto_1',
+        url: 'https://gemini.google.com/app/auto_1',
+        title: 'hello',
+      },
+      database,
+    );
+    const customChat = await upsertProjectChat(
+      {
+        projectId: proj.id,
+        chatId: 'custom_1',
+        url: 'https://gemini.google.com/app/custom_1',
+        title: 'draft',
+      },
+      database,
+    );
+    await renameProjectChat(customChat.record.id, 'Tên do người dùng đặt', database);
+
+    // Generic title must be ignored.
+    expect(await syncChatTitleByChatId('auto_1', 'Google Gemini', database)).toEqual([]);
+
+    // Valid title updates unrenamed chat cleanly.
+    const tabUpdates = await syncChatTitleByChatId('auto_1', 'Thử Nghiệm Kết Thúc - Google Gemini', database);
+    expect(tabUpdates).toHaveLength(1);
+    expect(tabUpdates[0].title).toBe('Thử Nghiệm Kết Thúc');
+
+    // Renamed chat must stay untouched.
+    expect(await syncChatTitleByChatId('custom_1', 'Auto From Tab - Google Gemini', database)).toEqual([]);
+
+    // Batch sidebar sync updates unrenamed chat and skips custom-titled chat.
+    const batchUpdates = await syncMultipleChatTitles(
+      [
+        { chatId: 'auto_1', title: 'Tiêu đề mới từ sidebar' },
+        { chatId: 'custom_1', title: 'Ghi đè bị chặn' },
+        { chatId: 'auto_1', title: 'Duplicate ignored' },
+      ],
+      database,
+    );
+    expect(batchUpdates).toHaveLength(1);
+    expect(batchUpdates[0].title).toBe('Tiêu đề mới từ sidebar');
+
+    const rows = await listProjectChats(proj.id, database);
+    expect(rows.find((r) => r.id === autoChat.record.id)?.title).toBe('Tiêu đề mới từ sidebar');
+    expect(rows.find((r) => r.id === customChat.record.id)?.title).toBe('Tên do người dùng đặt');
   });
 });
