@@ -1,0 +1,100 @@
+/**
+ * Single source of truth for Gemini Projects design tokens.
+ * Exact visual sync with Google Gemini Light & Dark palettes (neutral charcoal,
+ * zero bluish slate) plus Claude/Linear spatial discipline.
+ */
+
+:root {
+  --font-sans: 'Google Sans Text', 'Google Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* 4px / 8px spatial scale */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+
+  /* Radii */
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 12px;
+  --radius-2xl: 16px;
+  --radius-pill: 9999px;
+
+  /* Component sizing */
+  --header-height: 48px;
+  --cta-height: 36px;
+  --row-height-chat: 38px;
+  --row-height-source: 40px;
+  --icon-btn-size: 32px;
+  --icon-btn-sm-size: 28px;
+  --footer-height: 48px;
+
+  /* Native Gemini Light Mode (default) */
+  --bg-canvas: #ffffff;
+  --bg-surface: #f0f4f9;
+  --bg-surface-hover: #e9eef6;
+  --bg-surface-active: #dde3ea;
+  --border-hairline: rgba(31, 31, 31, 0.08);
+  --border-subtle: rgba(31, 31, 31, 0.15);
+  --text-primary: #1f1f1f;
+  --text-secondary: #444746;
+  --text-tertiary: #747775;
+  --accent-tonal-bg: #e8f0fe;
+  --cta-bg: #d3e3fd;
+  --cta-hover: #c2d7fa;
+  --cta-text: #041e49;
+  --accent-text: #0b57d0;
+  --status-success: #137333;
+  --status-success-bg: #e6f4ea;
+  --status-warn: #b06000;
+  --status-warn-bg: #fef7e0;
+  --status-danger: #b3261e;
+  --status-danger-bg: #fce8e6;
+  --segment-active-bg: #ffffff;
+  --scrollbar-thumb: rgba(31, 31, 31, 0.2);
+  --scrollbar-thumb-hover: rgba(31, 31, 31, 0.34);
+  --overlay-scrim: rgba(0, 0, 0, 0.34);
+  --shadow-popover: 0 6px 20px rgba(0, 0, 0, 0.12), 0 1px 4px rgba(0, 0, 0, 0.08);
+}
+
+[data-theme='dark'] {
+  /* Native Gemini Dark Mode (neutral charcoal — zero bluish slate) */
+  --bg-canvas: #131314;
+  --bg-surface: #1e1f20;
+  --bg-surface-hover: #282a2c;
+  --bg-surface-active: #333537;
+  --border-hairline: rgba(255, 255, 255, 0.08);
+  --border-subtle: rgba(255, 255, 255, 0.14);
+  --text-primary: #e3e3e3;
+  --text-secondary: #9aa0a6;
+  --text-tertiary: #75797e;
+  --accent-tonal-bg: #283344;
+  --cta-bg: #c2e7ff;
+  --cta-hover: #a8d8ff;
+  --cta-text: #062e6f;
+  --accent-text: #a8c7fa;
+  --status-success: #81c995;
+  --status-success-bg: rgba(129, 201, 149, 0.12);
+  --status-warn: #fdd663;
+  --status-warn-bg: rgba(253, 214, 99, 0.12);
+  --status-danger: #f28b82;
+  --status-danger-bg: rgba(242, 139, 130, 0.12);
+  --segment-active-bg: #333537;
+  --scrollbar-thumb: rgba(255, 255, 255, 0.16);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.28);
+  --overlay-scrim: rgba(0, 0, 0, 0.62);
+  --shadow-popover: 0 10px 28px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.32);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
