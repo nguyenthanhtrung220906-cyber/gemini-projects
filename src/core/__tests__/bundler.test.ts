@@ -132,11 +132,12 @@ describe('bundler', () => {
     );
   });
 
-  it('keeps single PROJECT_CONTEXT_BUNDLE.md when UTF-8 size is <= 160 KB', () => {
+  it('keeps single PROJECT_CONTEXT_BUNDLE.md when UTF-8 size is <= 250 KB', () => {
     const project = makeProject('Rules');
-    // ~150 KB of Vietnamese UTF-8 text (well under 160 KB cap).
+    // ~230 KB of Vietnamese UTF-8 text (above old 160 KB, safely under 250 KB cap).
     const vnLine = 'Lập trình mạng: giao thức TCP/IP và kiểm soát tắc nghẽn.\n';
-    const text = vnLine.repeat(2000);
+    const text = vnLine.repeat(3100);
+    expect(utf8ByteLength(text)).toBeGreaterThan(200 * 1024);
     expect(utf8ByteLength(text)).toBeLessThan(MAX_SHARD_BYTES - 1024);
 
     const compiled = compileProjectContext(project, [makeSource({ name: 'vn.md', extractedText: text })], 10);
@@ -147,16 +148,16 @@ describe('bundler', () => {
     expect(compiled.bundleShards[0].markdown).not.toContain('<!-- Gemini Projects Context Bundle');
   });
 
-  it('auto-shards > 160 KB UTF-8 bundles into PROJECT_CONTEXT_0x.md with every shard <= 160 KB UTF-8 bytes', () => {
+  it('auto-shards > 250 KB UTF-8 bundles into PROJECT_CONTEXT_0x.md with every shard <= 250 KB UTF-8 bytes (~390 KB -> 2 shards)', () => {
     const project = makeProject('Hướng dẫn môn Lập Trình Mạng.');
     const vnParagraph =
       'Tầng giao vận TCP đảm bảo truyền dữ liệu tin cậy theo thứ tự với cơ chế bắt tay ba bước và cửa sổ trượt.\n\n';
-    // Create 5 Vietnamese docs (~90 KB UTF-8 each -> ~450 KB total -> 3 shards)
+    // Create 5 Vietnamese docs (~78 KB UTF-8 each -> ~390 KB total -> exactly 2 shards)
     const docs: SourceRecord[] = Array.from({ length: 5 }, (_, i) =>
       makeSource({
         id: `doc-${i + 1}`,
         name: `CHUONG_0${i + 1}.md`,
-        extractedText: `# Chương ${i + 1}\n\n` + vnParagraph.repeat(680) + `FINAL_MARKER_${i + 1}`,
+        extractedText: `# Chương ${i + 1}\n\n` + vnParagraph.repeat(550) + `FINAL_MARKER_${i + 1}`,
         createdAt: (i + 1) * 10,
       }),
     );
@@ -164,9 +165,10 @@ describe('bundler', () => {
     const compiled = compileProjectContext(project, docs, 10);
 
     expect(compiled.isSharded).toBe(true);
-    expect(compiled.bundleShards.length).toBeGreaterThanOrEqual(3);
-    expect(compiled.bundleBytes).toBeGreaterThan(400 * 1024);
-    expect(compiled.totalAttachmentCount).toBe(compiled.bundleShards.length);
+    expect(compiled.bundleShards).toHaveLength(2);
+    expect(compiled.bundleBytes).toBeGreaterThan(360 * 1024);
+    expect(compiled.bundleBytes).toBeLessThan(430 * 1024);
+    expect(compiled.totalAttachmentCount).toBe(2);
 
     compiled.bundleShards.forEach((shard, idx) => {
       const part = idx + 1;
@@ -196,7 +198,7 @@ describe('bundler', () => {
         '```',
       ].join('\n');
       const body = `Đoạn văn bản tiếng Việt chi tiết cho mục §${i}.1 và §${i}.2 về lập trình socket và đa luồng.\n\n`.repeat(
-        130,
+        200,
       );
       sections.push(`## Mục §${i} — Kiến thức trọng tâm\n\n${body}${codeBlock}\n\nDòng chốt §${i}.4`);
     }
@@ -239,7 +241,7 @@ describe('bundler', () => {
     }
   });
 
-  it('flags attachment cap overflow (> 10 total shards + binaries) without dropping files or violating 160 KB cap', async () => {
+  it('flags attachment cap overflow (> 10 total shards + binaries) without dropping files or violating 250 KB cap', async () => {
     const project = makeProject('Big context');
     const vnBlock = 'Nội dung ngữ cảnh tiếng Việt rất dài cho dự án kỹ thuật.\n'.repeat(3000);
     const sources: SourceRecord[] = [
@@ -295,7 +297,7 @@ describe('bundler', () => {
   it('serializes multi-shard bundles (utf-8) and binary blobs (base64)', async () => {
     const project = makeProject('Rules');
     const pngBytes = new Uint8Array([137, 80, 78, 71]);
-    const bigText = 'Line of context data.\n'.repeat(10_000); // ~220 KB -> 2 shards
+    const bigText = 'Line of context data.\n'.repeat(15_000); // ~330 KB -> 2 shards (<= 250 KB each)
     const sources: SourceRecord[] = [
       makeSource({ id: 'txt', name: 'big.md', extractedText: bigText, createdAt: 1 }),
       makeSource({

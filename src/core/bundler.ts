@@ -2,7 +2,7 @@ import type { ProjectRecord, SourceRecord } from '../db/database';
 import type { SerializedContextFile } from '../shared/types';
 
 export const BUNDLE_FILENAME = 'PROJECT_CONTEXT_BUNDLE.md';
-export const MAX_SHARD_BYTES = 160 * 1024; // 160 KB exact UTF-8 byte cap per shard
+export const MAX_SHARD_BYTES = 250 * 1024; // 250 KB exact UTF-8 byte cap per shard
 export const WARN_CHAR_THRESHOLD = 120_000;
 export const HIGH_CHAR_THRESHOLD = 400_000;
 
@@ -545,7 +545,7 @@ function buildBundleShards(
 /**
  * Deterministically compiles Project Instructions + active Checkpoints + enabled Core Docs
  * in strict Priority-First order, applying lossless whitespace hygiene outside fenced code
- * blocks and automatically sharding into <= 160 KB UTF-8 files when needed.
+ * blocks and automatically sharding into <= 250 KB UTF-8 files when needed.
  *
  * Priority-First Order:
  * 1. <project_instructions> (if non-empty)

@@ -131,7 +131,7 @@ export default function SourcePreviewModal({
               })}
             </div>
             <div className="meta-text">
-              Tự chia {bundleShards.length} tệp (≤ 160 KB/tệp) · Tổng {formatCompactKb(totalBundleBytes)}
+              Tự chia {bundleShards.length} tệp (≤ 250 KB/tệp) · Tổng {formatCompactKb(totalBundleBytes)}
             </div>
           </div>
         )}

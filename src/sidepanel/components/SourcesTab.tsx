@@ -252,7 +252,7 @@ export default function SourcesTab({
               Vượt giới hạn {compiled.maxAttachments} tệp của Gemini ({compiled.totalAttachmentCount}/{compiled.maxAttachments} tệp)
             </div>
             <div className="meta-text">
-              Hãy bỏ chọn bớt tài liệu không cần thiết để giữ nguyên độ chính xác (mỗi phần bundle ≤ 160 KB).
+              Hãy bỏ chọn bớt tài liệu không cần thiết để giữ nguyên độ chính xác (mỗi phần bundle ≤ 250 KB).
             </div>
           </div>
         )}

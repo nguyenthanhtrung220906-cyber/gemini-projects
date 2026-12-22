@@ -37,7 +37,7 @@ npm run build
   - Bên trái: **Project Switcher** (mở popover danh sách tất cả Project, tự có ô tìm kiếm khi >5 project và nút `+ Tạo project mới` ghim cuối).
   - Bên phải: 2 nút icon tối giản — **Cài đặt project** (đổi tên, `Instructions`, xóa project) và **Cài đặt ứng dụng**.
 - **Tab `Chats`:**
-  - Nút **`+ Cuộc trò chuyện mới`**: đóng gói `Instructions` + tài liệu nền/checkpoint đang bật thành `PROJECT_CONTEXT_BUNDLE.md` (tách riêng ảnh/PDF), đính kèm vào Gemini mà **không bao giờ tự gửi**.
+  - Nút **`+ Cuộc trò chuyện mới`**: đóng gói `Instructions` + checkpoint hiện tại + tài liệu nền đang bật thành `PROJECT_CONTEXT_BUNDLE.md` (tự động chia thành `PROJECT_CONTEXT_01.md`, `PROJECT_CONTEXT_02.md`, ... khi vượt ngưỡng `250 KB` UTF-8; tách riêng ảnh/PDF), đính kèm vào Gemini mà **không bao giờ tự gửi**.
   - Thanh trạng thái gọn bên dưới: `N nguồn · 1 bundle` (bấm để sang `Sources`) và `Instructions` (chấm xanh khi đã cấu hình).
   - Danh sách cuộc trò chuyện phẳng giống sidebar Gemini (làm nổi bật chat đang mở, menu `⋯` khi hover để `Đổi tên` hoặc `Gỡ khỏi project`, nút `+ Gắn chat này` hiện gọn khi tab hiện tại chưa gắn).
   - Thanh **Checkpoint** ghim đáy (`48px`): **`Chèn lệnh`**, **`Lưu mới nhất`** và menu `⋯` (`Dán nội dung thủ công`, `Chỉnh mẫu lệnh`).
