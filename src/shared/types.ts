@@ -166,7 +166,10 @@ export interface RuntimeStateSnapshot {
   pendingSession: PendingCaptureSession | null;
   lastResult: InjectionResult | null;
   pendingCheckpointDraft: PendingCheckpointDraft | null;
+  activeTabId: number | null;
+  activeTabRoute: string | null;
   activeTabChatId: string | null;
+  activeTabIsGemini: boolean;
 }
 
 export type ActiveGeminiChatResponse =
@@ -230,7 +233,13 @@ export type ExtensionMessage =
   | { type: 'GET_DOM_DIAGNOSTIC' }
   | { type: 'CHECK_ADAPTER_HEALTH' }
   | { type: 'GET_GEMINI_TYPOGRAPHY' }
-  | { type: 'ACTIVE_TAB_CHANGED'; chatId: string | null; isGemini: boolean }
+  | {
+      type: 'ACTIVE_TAB_CHANGED';
+      tabId: number | null;
+      route: string | null;
+      chatId: string | null;
+      isGemini: boolean;
+    }
   | { type: 'GET_CHAT_TITLE'; chatId?: string }
   | { type: 'READ_SIDEBAR_CHAT_TITLES' }
   | { type: 'SYNC_SIDEBAR_CHAT_TITLES' }

@@ -5,7 +5,13 @@ import {
   upsertProjectChat,
 } from '../db/repository';
 import { cleanGeminiChatTitle } from '../shared/chatTitle';
-import { buildNewChatUrl, normalizeGeminiChatUrl, parseGeminiUrl } from '../shared/geminiUrl';
+import {
+  buildNewChatUrl,
+  isGeminiTabUrl,
+  normalizeGeminiChatUrl,
+  normalizeGeminiRoute,
+  parseGeminiUrl,
+} from '../shared/geminiUrl';
 import type {
   ActiveGeminiChatResponse,
   AdapterHealthReport,
@@ -620,41 +626,117 @@ async function openOrFocusUrl(url: string): Promise<void> {
   await chrome.tabs.create({ url: targetCanonical, active: true });
 }
 
+const SIDEPANEL_PATH = 'sidepanel.html';
+
+async function syncSidePanelForTab(tabId: number, url?: string): Promise<void> {
+  if (!chrome.sidePanel?.setOptions) return;
+  try {
+    if (isGeminiTabUrl(url)) {
+      await chrome.sidePanel.setOptions({
+        tabId,
+        path: SIDEPANEL_PATH,
+        enabled: true,
+      });
+    } else {
+      await chrome.sidePanel.setOptions({
+        tabId,
+        enabled: false,
+      });
+    }
+  } catch {
+    // Tab may have closed before options applied; safely ignore.
+  }
+}
+
+async function initializeSidePanelScoping(): Promise<void> {
+  try {
+    await chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true });
+  } catch {
+    // Ignore on unsupported Chrome builds.
+  }
+  try {
+    await chrome.sidePanel?.setOptions({ enabled: false });
+  } catch {
+    // Ignore on unsupported Chrome builds.
+  }
+  try {
+    const tabs = await chrome.tabs.query({});
+    await Promise.all(
+      tabs
+        .filter((t): t is chrome.tabs.Tab & { id: number } => typeof t.id === 'number')
+        .map((t) => syncSidePanelForTab(t.id, t.url ?? t.pendingUrl)),
+    );
+  } catch {
+    // Non-fatal.
+  }
+}
+
 chrome.runtime.onInstalled.addListener(() => {
-  chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+  void initializeSidePanelScoping();
 });
 chrome.runtime.onStartup.addListener(() => {
-  chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+  void initializeSidePanelScoping();
 });
 
-async function getActiveTabChatInfo(): Promise<{ chatId: string | null; isGemini: boolean }> {
-  const active = await getActiveTab();
-  if (!active?.url) {
-    return { chatId: null, isGemini: false };
+interface ActiveTabRouteInfo {
+  tabId: number | null;
+  route: string | null;
+  chatId: string | null;
+  isGemini: boolean;
+}
+
+function parseTabRouteInfo(tabId: number | null, url?: string): ActiveTabRouteInfo {
+  if (!url) {
+    return { tabId, route: null, chatId: null, isGemini: false };
   }
-  const parsed = parseGeminiUrl(active.url);
+  const parsed = parseGeminiUrl(url);
   return {
+    tabId,
+    route: normalizeGeminiRoute(url),
     chatId: parsed.isGemini && parsed.isChatPage ? parsed.chatId : null,
     isGemini: parsed.isGemini,
   };
 }
 
-async function broadcastActiveTabChanged(url?: string): Promise<void> {
-  if (url !== undefined) {
-    const parsed = parseGeminiUrl(url);
+async function getActiveTabChatInfo(): Promise<ActiveTabRouteInfo> {
+  const active = await getActiveTab();
+  if (!active) {
+    return { tabId: null, route: null, chatId: null, isGemini: false };
+  }
+  return parseTabRouteInfo(typeof active.id === 'number' ? active.id : null, active.url ?? active.pendingUrl);
+}
+
+async function broadcastActiveTabChanged(tabId?: number, url?: string): Promise<void> {
+  if (tabId !== undefined && url !== undefined) {
+    const info = parseTabRouteInfo(tabId, url);
     broadcast({
       type: 'ACTIVE_TAB_CHANGED',
-      chatId: parsed.isGemini && parsed.isChatPage ? parsed.chatId : null,
-      isGemini: parsed.isGemini,
+      tabId: info.tabId,
+      route: info.route,
+      chatId: info.chatId,
+      isGemini: info.isGemini,
     });
     return;
   }
   const info = await getActiveTabChatInfo();
   broadcast({
     type: 'ACTIVE_TAB_CHANGED',
+    tabId: info.tabId,
+    route: info.route,
     chatId: info.chatId,
     isGemini: info.isGemini,
   });
+}
+
+async function broadcastIfTabIsActive(tabId: number, url: string): Promise<void> {
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    if (tab.active) {
+      await broadcastActiveTabChanged(tabId, url);
+    }
+  } catch {
+    // Tab may have closed.
+  }
 }
 
 /**
@@ -718,19 +800,40 @@ async function handleSyncSidebarChatTitles(): Promise<SyncSidebarTitlesResponse>
   }
 }
 
-// Track active tab switches for active-chat highlight in Side Panel (zero polling).
-chrome.tabs.onActivated.addListener(() => {
-  void broadcastActiveTabChanged();
+// Configure tab-scoped Side Panel immediately for newly created tabs.
+chrome.tabs.onCreated.addListener((tab) => {
+  if (typeof tab.id === 'number') {
+    void syncSidePanelForTab(tab.id, tab.url ?? tab.pendingUrl);
+  }
 });
 
-// Capture listener 1: chrome.tabs.onUpdated (URL capture + zero-DOM tab title sync)
+// Track active tab switches for Gemini-only sidePanel scoping & active-chat sync (zero polling).
+chrome.tabs.onActivated.addListener(({ tabId }) => {
+  chrome.tabs
+    .get(tabId)
+    .then(async (tab) => {
+      const url = tab.url ?? tab.pendingUrl;
+      await syncSidePanelForTab(tabId, url);
+      await broadcastActiveTabChanged(tabId, url ?? '');
+    })
+    .catch(() => {
+      void broadcastActiveTabChanged();
+    });
+});
+
+// Capture listener 1: chrome.tabs.onUpdated (tab-scoped sidePanel + URL capture + zero-DOM tab title sync)
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  const url = changeInfo.url ?? tab.url;
+  const url = changeInfo.url ?? tab.url ?? tab.pendingUrl;
+  if (changeInfo.url || changeInfo.status === 'loading' || changeInfo.status === 'complete') {
+    void syncSidePanelForTab(tabId, url);
+  }
   if (changeInfo.url && url) {
-    void handlePotentialUrlChange(tabId, url, 'tabs.onUpdated');
-    if (tab.active) {
-      void broadcastActiveTabChanged(url);
-    }
+    void (async () => {
+      await handlePotentialUrlChange(tabId, url, 'tabs.onUpdated');
+      if (tab.active) {
+        await broadcastActiveTabChanged(tabId, url);
+      }
+    })();
   }
   if (changeInfo.title && url) {
     void handleTabTitleUpdated(url, changeInfo.title);
@@ -741,7 +844,10 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 chrome.webNavigation.onHistoryStateUpdated.addListener(
   (details) => {
     if (details.frameId === 0 && details.url) {
-      void handlePotentialUrlChange(details.tabId, details.url, 'webNavigation');
+      void (async () => {
+        await handlePotentialUrlChange(details.tabId, details.url, 'webNavigation');
+        await broadcastIfTabIsActive(details.tabId, details.url);
+      })();
     }
   },
   { url: [{ hostEquals: 'gemini.google.com' }] },
@@ -756,7 +862,14 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendRes
 
   if (message.type === 'URL_CHANGED') {
     if (sender.tab?.id) {
-      void handlePotentialUrlChange(sender.tab.id, message.url, 'content-watcher');
+      const tabId = sender.tab.id;
+      const isActive = Boolean(sender.tab.active);
+      void (async () => {
+        await handlePotentialUrlChange(tabId, message.url, 'content-watcher');
+        if (isActive) {
+          await broadcastActiveTabChanged(tabId, message.url);
+        }
+      })();
     }
     return false;
   }
@@ -785,7 +898,10 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendRes
           pendingSession,
           lastResult,
           pendingCheckpointDraft,
+          activeTabId: activeInfo.tabId,
+          activeTabRoute: activeInfo.route,
           activeTabChatId: activeInfo.chatId,
+          activeTabIsGemini: activeInfo.isGemini,
         };
         sendResponse(snapshot);
       })

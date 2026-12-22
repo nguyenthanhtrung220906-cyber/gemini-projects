@@ -1,7 +1,8 @@
-import { Check, ChevronDown, FolderKanban, Plus, Search } from 'lucide-react';
+import { Check, ChevronDown, Plus, Search } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { ProjectRecord } from '../../db/database';
+import GeminiSparkleIcon from './GeminiSparkleIcon';
 
 interface ProjectSwitcherProps {
   projects: ProjectRecord[];
@@ -80,7 +81,7 @@ export default function ProjectSwitcher({
         title={activeProject?.name ?? 'Chọn Project'}
         onClick={() => setOpen((v) => !v)}
       >
-        <FolderKanban size={16} strokeWidth={1.75} className="switcher-trigger-icon" />
+        <GeminiSparkleIcon size={17} className="switcher-trigger-icon" />
         <span className="switcher-label">{activeProject?.name ?? 'Chọn project'}</span>
         <ChevronDown size={14} strokeWidth={1.75} className="switcher-chevron" />
       </button>

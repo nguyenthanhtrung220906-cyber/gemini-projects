@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   ArrowLeftRight,
   ChevronDown,
   ChevronRight,
@@ -42,6 +43,13 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatCompactSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 10 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function renderFileIcon(source: SourceRecord) {
@@ -103,6 +111,13 @@ export default function SourcesTab({
     compiled.estimatedTokens >= 1000
       ? `~${(compiled.estimatedTokens / 1000).toFixed(1)}k token`
       : `~${compiled.estimatedTokens} token`;
+  const compactSizeText = formatCompactSize(compiled.bundleBytes);
+  const shardDetail =
+    compiled.bundleShards.length > 1
+      ? `${compiled.bundleShards.length} phần bundle`
+      : compiled.hasBundle
+        ? '1 bundle'
+        : '0 bundle';
 
   const renderSourceRow = (source: SourceRecord) => {
     const isCurrent = source.category === 'checkpoint' && source.id === latestEnabledCheckpointId;
@@ -198,8 +213,11 @@ export default function SourcesTab({
 
       {/* Compact header strip */}
       <div className="sources-header-strip">
-        <span className="sources-budget" title={`${compiled.totalActiveFiles} tệp bật · ${tokenText} · ${compiled.totalAttachmentCount}/${compiled.maxAttachments} tệp đính kèm`}>
-          {compiled.totalActiveFiles} bật · {tokenText} ·{' '}
+        <span
+          className="sources-budget"
+          title={`${compiled.totalActiveFiles} nguồn bật · ${compactSizeText} (${tokenText}, ${shardDetail}) · ${compiled.totalAttachmentCount}/${compiled.maxAttachments} tệp đính kèm`}
+        >
+          {compiled.totalActiveFiles} bật · {compactSizeText} ·{' '}
           <span className={compiled.exceedsAttachmentCap ? 'sources-budget-warn' : undefined}>
             {compiled.totalAttachmentCount}/{compiled.maxAttachments} tệp
           </span>
@@ -227,6 +245,18 @@ export default function SourcesTab({
 
       {/* Scrollable clean document lists */}
       <div className="scroll-area">
+        {compiled.exceedsAttachmentCap && (
+          <div className="notice notice-warn" style={{ marginBottom: 12 }}>
+            <div className="notice-title">
+              <AlertTriangle size={14} strokeWidth={1.75} />
+              Vượt giới hạn {compiled.maxAttachments} tệp của Gemini ({compiled.totalAttachmentCount}/{compiled.maxAttachments} tệp)
+            </div>
+            <div className="meta-text">
+              Hãy bỏ chọn bớt tài liệu không cần thiết để giữ nguyên độ chính xác (mỗi phần bundle ≤ 160 KB).
+            </div>
+          </div>
+        )}
+
         {uploadErrors.length > 0 && (
           <div className="notice notice-error" style={{ marginBottom: 12 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>

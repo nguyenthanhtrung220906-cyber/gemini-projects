@@ -1,5 +1,6 @@
 import { Check, Copy, Download, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import type { BundleShard } from '../../core/bundler';
 import type { SourceRecord } from '../../db/database';
 
 interface SourcePreviewModalProps {
@@ -7,7 +8,14 @@ interface SourcePreviewModalProps {
   source?: SourceRecord | null;
   bundleMarkdown?: string | null;
   bundleFilename?: string;
+  bundleShards?: BundleShard[];
   onClose: () => void;
+}
+
+function formatCompactKb(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 10 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${Math.round(bytes / 1024)} KB`;
 }
 
 export default function SourcePreviewModal({
@@ -15,14 +23,37 @@ export default function SourcePreviewModal({
   source,
   bundleMarkdown,
   bundleFilename = 'PROJECT_CONTEXT_BUNDLE.md',
+  bundleShards,
   onClose,
 }: SourcePreviewModalProps) {
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [activeShardIndex, setActiveShardIndex] = useState(0);
 
-  const isBundle = bundleMarkdown !== undefined && bundleMarkdown !== null;
-  const isImage = Boolean(source && source.kind === 'binary' && source.mimeType.startsWith('image/') && source.blob);
-  const textContent = isBundle ? bundleMarkdown : source?.extractedText ?? '';
+  const hasMultiShards = Boolean(bundleShards && bundleShards.length > 1);
+  const safeShardIndex =
+    bundleShards && bundleShards.length > 0
+      ? Math.min(activeShardIndex, bundleShards.length - 1)
+      : 0;
+  const activeShard = bundleShards && bundleShards.length > 0 ? bundleShards[safeShardIndex] : null;
+
+  const isBundle = Boolean(activeShard) || (bundleMarkdown !== undefined && bundleMarkdown !== null);
+  const isImage = Boolean(
+    source && source.kind === 'binary' && source.mimeType.startsWith('image/') && source.blob,
+  );
+  const textContent = activeShard
+    ? activeShard.markdown
+    : isBundle
+      ? (bundleMarkdown ?? '')
+      : (source?.extractedText ?? '');
+  const activeDownloadName = activeShard?.filename ?? bundleFilename;
+  const totalBundleBytes = bundleShards
+    ? bundleShards.reduce((sum, shard) => sum + shard.bytes, 0)
+    : 0;
+
+  useEffect(() => {
+    setActiveShardIndex(0);
+  }, [bundleShards?.length]);
 
   useEffect(() => {
     if (!isImage || !source?.blob) {
@@ -43,11 +74,11 @@ export default function SourcePreviewModal({
 
   const handleDownload = () => {
     if (isBundle) {
-      const blob = new Blob([bundleMarkdown], { type: 'text/markdown;charset=utf-8' });
+      const blob = new Blob([textContent], { type: 'text/markdown;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = bundleFilename;
+      a.download = activeDownloadName;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -71,11 +102,46 @@ export default function SourcePreviewModal({
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <div className="modal-title">{title}</div>
+          <div className="modal-title">{hasMultiShards ? activeDownloadName : title}</div>
           <button type="button" className="icon-btn icon-btn-sm" onClick={onClose} aria-label="Đóng">
             <X size={16} strokeWidth={1.75} />
           </button>
         </div>
+
+        {hasMultiShards && bundleShards && (
+          <div className="shard-tabs-block">
+            <div className="shard-tabs" role="tablist" aria-label="Các phần bundle">
+              {bundleShards.map((shard, idx) => {
+                const selected = idx === safeShardIndex;
+                return (
+                  <button
+                    key={shard.filename}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    className={`shard-tab ${selected ? 'active' : ''}`}
+                    onClick={() => {
+                      setActiveShardIndex(idx);
+                      setCopied(false);
+                    }}
+                  >
+                    Phần {shard.index} · {formatCompactKb(shard.bytes)}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="meta-text">
+              Tự chia {bundleShards.length} tệp (≤ 160 KB/tệp) · Tổng {formatCompactKb(totalBundleBytes)}
+            </div>
+          </div>
+        )}
+
+        {!hasMultiShards && activeShard && (
+          <div className="meta-text">
+            {activeShard.filename} · {formatCompactKb(activeShard.bytes)} ·{' '}
+            {activeShard.chars.toLocaleString('vi-VN')} ký tự
+          </div>
+        )}
 
         {source && (
           <div className="meta-text">

@@ -687,7 +687,7 @@ function scoreFileInput(input: HTMLInputElement): number {
   if (input.closest('images-files-uploader')) score += 25;
   if (input.closest('uploader')) score += 20;
   if (input.closest('input-area-v2')) score += 15;
-  if (input.multiple) score += 5;
+  if (input.multiple) score += 15;
 
   const accept = (input.getAttribute('accept') ?? '').trim().toLowerCase();
   if (!accept || accept === '*/*') {
@@ -721,9 +721,15 @@ export function routeFilesToInputs(inputs: HTMLInputElement[], files: File[]): F
     return { groups: [], unmatchedFiles: [...files] };
   }
 
-  const universalIndex = inputs.findIndex((input) =>
-    files.every((file) => doesInputAcceptFile(input, file)),
-  );
+  // Prefer inputs with multiple=true when attaching more than one file (e.g. multi-shard bundles).
+  const universalMultipleIndex =
+    files.length > 1
+      ? inputs.findIndex((input) => input.multiple && files.every((file) => doesInputAcceptFile(input, file)))
+      : -1;
+  const universalIndex =
+    universalMultipleIndex >= 0
+      ? universalMultipleIndex
+      : inputs.findIndex((input) => files.every((file) => doesInputAcceptFile(input, file)));
   if (universalIndex >= 0) {
     return {
       groups: [
@@ -908,6 +914,11 @@ export async function injectFilesIntoGemini(
       const groupNames = group.files.map((f) => f.name);
       const acceptLabel = group.input.getAttribute('accept') || '(all)';
       const baseline = snapshotAttachmentState(root, composer);
+      // Scale chip wait budget for multi-shard / multi-file uploads so Gemini finishes rendering all chips.
+      const groupWaitMs =
+        chipWaitMs >= 1000
+          ? Math.min(8000, chipWaitMs + Math.max(0, group.files.length - 1) * 1000)
+          : chipWaitMs;
       try {
         const dt = buildDataTransfer(group.files);
         assignFilesToInput(group.input, group.files, dt);
@@ -917,7 +928,7 @@ export async function injectFilesIntoGemini(
         const detected = await waitForAttachmentChip(
           groupNames,
           baseline,
-          chipWaitMs,
+          groupWaitMs,
           pollIntervalMs,
           root,
           composer,
@@ -929,23 +940,24 @@ export async function injectFilesIntoGemini(
           attempts.push({
             strategy: 'file-input',
             ok: true,
-            detail: `input[${group.inputIndex}] (accept="${acceptLabel}") nhận ${group.files.length} file: ${groupNames.join(', ')}.`,
+            detail: `input[${group.inputIndex}] (accept="${acceptLabel}", multiple=${group.input.multiple}) nhận ${group.files.length} file: ${groupNames.join(', ')}.`,
           });
         } else {
           const partialSnap = snapshotAttachmentState(root, composer);
+          const actualDelta = Math.max(0, partialSnap.chipCount - baseline.chipCount);
           if (isChipDetected(partialSnap, baseline, groupNames, 1)) {
             injectedByInput.push(...group.files);
             attempts.push({
               strategy: 'file-input',
               ok: true,
-              detail: `input[${group.inputIndex}] đã tạo chip đính kèm (kiểm tra lại số lượng file trong Gemini).`,
+              detail: `input[${group.inputIndex}] đã tạo ${actualDelta}/${group.files.length} chip đính kèm (kiểm tra lại số lượng file trong Gemini).`,
             });
           } else {
             failedFromInput.push(...group.files);
             attempts.push({
               strategy: 'file-input',
               ok: false,
-              detail: `input[${group.inputIndex}] (accept="${acceptLabel}") không tạo ra chip trong ${chipWaitMs}ms.`,
+              detail: `input[${group.inputIndex}] (accept="${acceptLabel}") không tạo ra chip trong ${groupWaitMs}ms.`,
             });
           }
         }

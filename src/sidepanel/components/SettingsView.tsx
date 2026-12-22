@@ -35,12 +35,14 @@ export type ThemePreference = 'light' | 'dark' | 'system';
 
 interface SettingsViewProps {
   themePreference: ThemePreference;
+  autoHideNonProject: boolean;
   activeProjectId: string | null;
   activeProjectName: string | null;
   maxAttachments: number;
   checkpointPrompt: string;
   logs: StatusLogEntry[];
   onChangeTheme: (next: ThemePreference) => void;
+  onToggleAutoHideNonProject: (enabled: boolean) => void;
   onUpdateMaxAttachments: (limit: number) => Promise<void>;
   onSaveCheckpointPrompt: (prompt: string) => Promise<void>;
   onResetCheckpointPrompt: () => Promise<string>;
@@ -85,12 +87,14 @@ function HealthIcon({ status }: { status: HealthCheckItem['status'] }) {
 
 export default function SettingsView({
   themePreference,
+  autoHideNonProject,
   activeProjectId,
   activeProjectName,
   maxAttachments,
   checkpointPrompt,
   logs,
   onChangeTheme,
+  onToggleAutoHideNonProject,
   onUpdateMaxAttachments,
   onSaveCheckpointPrompt,
   onResetCheckpointPrompt,
@@ -304,6 +308,30 @@ export default function SettingsView({
             >
               <Monitor size={14} strokeWidth={1.75} />
               <span>Hệ thống</span>
+            </button>
+          </div>
+        </section>
+
+        {/* Side Panel lifecycle behavior */}
+        <section className="settings-section">
+          <div className="settings-section-title">Hành vi Side Panel</div>
+          <div className="toggle-row">
+            <label htmlFor="gp-auto-hide-switch" className="toggle-text" style={{ cursor: 'pointer' }}>
+              <span className="toggle-label">Tự ẩn khi mở chat ngoài Project</span>
+              <span className="meta-text">
+                Tự đóng Side Panel khi chuyển sang chat không thuộc Project nào.
+              </span>
+            </label>
+            <button
+              id="gp-auto-hide-switch"
+              type="button"
+              role="switch"
+              aria-checked={autoHideNonProject}
+              aria-label="Tự ẩn khi mở chat ngoài Project"
+              className="toggle-switch"
+              onClick={() => onToggleAutoHideNonProject(!autoHideNonProject)}
+            >
+              <span className="toggle-thumb" />
             </button>
           </div>
         </section>

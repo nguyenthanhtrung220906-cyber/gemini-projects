@@ -106,6 +106,40 @@ export function buildNewChatUrl(currentUrl?: string): string {
   return `https://${GEMINI_HOST}${prefix}/app`;
 }
 
+export function isGeminiTabUrl(rawUrl?: string | null): boolean {
+  if (!rawUrl) return false;
+  return parseGeminiUrl(rawUrl).isGemini;
+}
+
+/**
+ * Normalizes a Gemini tab URL into a stable route string so query-param or
+ * /u/<index> mutations do not trigger false route transitions:
+ * - New chat (/app, /u/0/app?hl=vi) -> '/app'
+ * - Chat page (/app/<id>, /u/1/app/<id>?pli=1) -> '/app/<id>'
+ * - Other Gemini routes -> pathname without /u/<index> prefix
+ * - Non-Gemini URLs -> null
+ */
+export function normalizeGeminiRoute(rawUrl?: string | null): string | null {
+  if (!rawUrl) return null;
+  const parsed = parseGeminiUrl(rawUrl);
+  if (!parsed.isGemini) {
+    return null;
+  }
+  if (parsed.isNewChatPage) {
+    return '/app';
+  }
+  if (parsed.isChatPage && parsed.chatId) {
+    return `/app/${parsed.chatId}`;
+  }
+  try {
+    const pathname = new URL(rawUrl).pathname.replace(/\/+$/, '') || '/';
+    const stripped = pathname.replace(/^\/u\/\d+(?=\/|$)/, '') || '/';
+    return stripped;
+  } catch {
+    return '/app';
+  }
+}
+
 export function sanitizeGeminiPathname(rawUrlOrPath: string): string {
   let pathname = rawUrlOrPath;
   try {

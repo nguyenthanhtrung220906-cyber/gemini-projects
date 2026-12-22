@@ -217,6 +217,26 @@ export async function listProjectChats(
   return rows.sort((a, b) => b.createdAt - a.createdAt);
 }
 
+/**
+ * Looks up which Project owns the given Gemini chatId.
+ * If multiple projects linked the same chatId, prefers preferredProjectId if present,
+ * otherwise returns the most recently updated link.
+ */
+export async function findChatOwnerProjectId(
+  chatId: string,
+  preferredProjectId?: string | null,
+  database: GeminiProjectsDB = db,
+): Promise<string | null> {
+  if (!chatId) return null;
+  const rows = await database.chats.where('chatId').equals(chatId).toArray();
+  if (rows.length === 0) return null;
+  if (preferredProjectId && rows.some((r) => r.projectId === preferredProjectId)) {
+    return preferredProjectId;
+  }
+  rows.sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt);
+  return rows[0].projectId;
+}
+
 export async function upsertProjectChat(
   input: {
     projectId: string;

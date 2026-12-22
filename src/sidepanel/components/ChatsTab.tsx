@@ -61,6 +61,13 @@ function formatShortDate(ts: number): string {
   return `${dd}/${mm}`;
 }
 
+function formatCompactSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 10 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 export default function ChatsTab({
   project,
   chats,
@@ -118,7 +125,9 @@ export default function ChatsTab({
   const hasInstructions = project.instructions.trim().length > 0;
   const contextLabel =
     compiled.totalActiveFiles > 0
-      ? `${compiled.totalActiveFiles} nguồn${compiled.hasBundle ? ' · 1 bundle' : ''}`
+      ? compiled.bundleShards.length > 1
+        ? `${compiled.totalActiveFiles} nguồn · ${formatCompactSize(compiled.bundleBytes)} · ${compiled.totalAttachmentCount}/${compiled.maxAttachments} tệp`
+        : `${compiled.totalActiveFiles} nguồn${compiled.hasBundle ? ` · ${formatCompactSize(compiled.bundleBytes)}` : ''}`
       : 'Chưa có nguồn';
 
   return (
@@ -160,7 +169,10 @@ export default function ChatsTab({
           <div className="notice notice-warn">
             <div className="notice-title">
               <AlertTriangle size={14} strokeWidth={1.75} />
-              Vượt giới hạn {compiled.maxAttachments} tệp ({compiled.totalAttachmentCount} đang bật)
+              Vượt giới hạn {compiled.maxAttachments} tệp ({compiled.totalAttachmentCount}/{compiled.maxAttachments} tệp)
+            </div>
+            <div className="meta-text">
+              Bỏ chọn bớt nguồn chưa dùng trong tab Sources để tránh vượt mức đính kèm của Gemini.
             </div>
           </div>
         )}

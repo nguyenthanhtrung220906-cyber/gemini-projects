@@ -14,6 +14,7 @@ import { db } from '../db/database';
 import { DEFAULT_CHECKPOINT_PROMPT } from '../core/checkpointPrompt';
 import App from '../sidepanel/App';
 import ErrorBoundary from '../sidepanel/components/ErrorBoundary';
+import GeminiSparkleIcon from '../sidepanel/components/GeminiSparkleIcon';
 import '../styles/tokens.css';
 import '../sidepanel/styles.css';
 
@@ -30,14 +31,26 @@ try {
 }
 
 function installMockChrome() {
-  const localStore: Record<string, unknown> = { gp_theme: initialTheme };
+  const localStore: Record<string, unknown> = {
+    gp_theme: initialTheme,
+    gp_auto_hide_non_project: true,
+  };
   const sessionStore: Record<string, unknown> = {};
   const listeners = new Set<(msg: unknown) => void>();
+
+  const readStore = (store: Record<string, unknown>, keys: string | string[]) => {
+    if (Array.isArray(keys)) {
+      const out: Record<string, unknown> = {};
+      for (const k of keys) out[k] = store[k];
+      return out;
+    }
+    return { [keys]: store[keys] };
+  };
 
   const mockChrome = {
     storage: {
       local: {
-        get: async (key: string) => ({ [key]: localStore[key] }),
+        get: async (key: string | string[]) => readStore(localStore, key),
         set: async (obj: Record<string, unknown>) => {
           Object.assign(localStore, obj);
         },
@@ -46,7 +59,7 @@ function installMockChrome() {
         },
       },
       session: {
-        get: async (key: string) => ({ [key]: sessionStore[key] }),
+        get: async (key: string | string[]) => readStore(sessionStore, key),
         set: async (obj: Record<string, unknown>) => {
           Object.assign(sessionStore, obj);
         },
@@ -77,7 +90,10 @@ function installMockChrome() {
               pendingSession: null,
               lastResult: null,
               pendingCheckpointDraft: null,
+              activeTabId: 1,
+              activeTabRoute: '/app/5342afaf97f83ec2',
               activeTabChatId: '5342afaf97f83ec2',
+              activeTabIsGemini: true,
             };
           case 'GET_GEMINI_TYPOGRAPHY':
             return {
@@ -146,14 +162,14 @@ function installMockChrome() {
   (window as unknown as { chrome: unknown }).chrome = mockChrome;
 }
 
-async function seedDatabase(empty: boolean) {
+async function seedDatabase(mode: 'app' | 'empty' | 'sharded') {
   await db.transaction('rw', db.projects, db.sources, db.chats, db.settings, async () => {
     await db.projects.clear();
     await db.sources.clear();
     await db.chats.clear();
     await db.settings.clear();
 
-    if (empty) return;
+    if (mode === 'empty') return;
 
     const now = Date.now();
     const day = 86_400_000;
@@ -340,6 +356,25 @@ async function seedDatabase(empty: boolean) {
       },
     ]);
 
+    if (mode === 'sharded') {
+      const vnSection =
+        '## Mục §20 — Giao thức TCP & Kiểm soát tắc nghẽn\n\nTầng giao vận TCP đảm bảo truyền dữ liệu tin cậy theo thứ tự, sử dụng cơ chế bắt tay ba bước, cửa sổ trượt (sliding window) và kiểm soát tắc nghẽn AIMD.\n\n```c\nint tcp_send_segment(int sockfd, const void *buf, size_t len) {\n  return (int)send(sockfd, buf, len, 0);\n}\n```\n\n';
+      const bigBody = vnSection.repeat(480) + '## §20.3–20.4 Kết luận quan trọng\nĐọc nguyên văn 100% không bị cắt đuôi.';
+      await db.sources.put({
+        id: 'src-large-1',
+        projectId: 'proj-main',
+        name: 'LAP_TRINH_MANG_FULL_404KB.md',
+        category: 'core_doc',
+        kind: 'text',
+        mimeType: 'text/markdown;charset=utf-8',
+        size: new TextEncoder().encode(bigBody).length,
+        enabled: true,
+        extractedText: bigBody,
+        createdAt: now - 5 * day,
+        updatedAt: now - 5 * day,
+      });
+    }
+
     await db.chats.bulkPut([
       {
         id: 'chat-1',
@@ -500,8 +535,68 @@ function InlineButtonFixture() {
   );
 }
 
+function IconShowcaseFixture() {
+  const bgs = [
+    { label: 'Chrome Dark Toolbar (#202124)', bg: '#202124', fg: '#e8eaed' },
+    { label: 'Gemini Dark (#131314)', bg: '#131314', fg: '#e3e3e3' },
+    { label: 'Chrome Light Toolbar (#ffffff)', bg: '#ffffff', fg: '#1f1f1f', border: '1px solid #e0e0e0' },
+  ];
+  return (
+    <div style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 16, background: '#18181b', minHeight: '100vh', fontFamily: 'system-ui, sans-serif' }}>
+      {bgs.map((surface) => (
+        <div
+          key={surface.label}
+          style={{
+            background: surface.bg,
+            color: surface.fg,
+            border: surface.border ?? '1px solid rgba(255,255,255,0.08)',
+            borderRadius: 12,
+            padding: 18,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 14,
+          }}
+        >
+          <div style={{ fontSize: 12, opacity: 0.75 }}>{surface.label}</div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 28, flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
+              <img src="/icons/icon16.png" width={16} height={16} alt="16px" />
+              <span style={{ fontSize: 11, opacity: 0.7 }}>16px PNG</span>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
+              <img src="/icons/icon32.png" width={32} height={32} alt="32px" />
+              <span style={{ fontSize: 11, opacity: 0.7 }}>32px PNG</span>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
+              <img src="/icons/icon48.png" width={48} height={48} alt="48px" />
+              <span style={{ fontSize: 11, opacity: 0.7 }}>48px PNG</span>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
+              <img src="/icons/icon128.png" width={128} height={128} alt="128px" />
+              <span style={{ fontSize: 11, opacity: 0.7 }}>128px PNG</span>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
+              <GeminiSparkleIcon size={17} />
+              <span style={{ fontSize: 11, opacity: 0.7 }}>17px Header SVG</span>
+            </div>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 async function bootstrap() {
   installMockChrome();
+
+  if (viewMode === 'icons') {
+    createRoot(document.getElementById('root')!).render(
+      <StrictMode>
+        <IconShowcaseFixture />
+      </StrictMode>,
+    );
+    return;
+  }
 
   if (viewMode === 'inline-fixture') {
     createRoot(document.getElementById('root')!).render(
@@ -512,7 +607,7 @@ async function bootstrap() {
     return;
   }
 
-  await seedDatabase(viewMode === 'empty');
+  await seedDatabase(viewMode === 'empty' ? 'empty' : viewMode === 'sharded' ? 'sharded' : 'app');
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
       <ErrorBoundary>

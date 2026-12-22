@@ -1,4 +1,4 @@
-import { FolderKanban, Plus, Settings, SlidersHorizontal } from 'lucide-react';
+import { Plus, Settings, SlidersHorizontal } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BUNDLE_FILENAME,
@@ -15,6 +15,7 @@ import {
   deleteProject,
   deleteProjectChat,
   deleteSource,
+  findChatOwnerProjectId,
   getActiveProjectId,
   getCheckpointPrompt,
   getMaxAttachments,
@@ -32,6 +33,11 @@ import {
   updateProject,
   upsertProjectChat,
 } from '../db/repository';
+import {
+  DEFAULT_AUTO_HIDE_NON_PROJECT,
+  evaluateSidePanelRouteChange,
+  STORAGE_AUTO_HIDE_KEY,
+} from '../shared/sidePanelLifecycle';
 import type {
   ActiveGeminiChatResponse,
   ExtensionMessage,
@@ -45,6 +51,7 @@ import type {
   StatusLogEntry,
 } from '../shared/types';
 import ChatsTab from './components/ChatsTab';
+import GeminiSparkleIcon from './components/GeminiSparkleIcon';
 import ProjectModal from './components/ProjectModal';
 import ProjectSwitcher from './components/ProjectSwitcher';
 import SaveCheckpointModal from './components/SaveCheckpointModal';
@@ -73,6 +80,7 @@ function readInitialThemePreference(): ThemePreference {
 
 export default function App() {
   const [themePref, setThemePref] = useState<ThemePreference>(readInitialThemePreference);
+  const [autoHideNonProject, setAutoHideNonProject] = useState<boolean>(DEFAULT_AUTO_HIDE_NON_PROJECT);
   const [loading, setLoading] = useState(true);
   const [projects, setProjects] = useState<ProjectRecord[]>([]);
   const [activeProjectId, setActiveProjectIdState] = useState<string | null>(null);
@@ -109,12 +117,30 @@ export default function App() {
 
   // Refs to keep background IPC listeners stable without re-fetching runtime state on project switches.
   const activeProjectIdRef = useRef<string | null>(activeProjectId);
+  const pendingSessionRef = useRef<PendingCaptureSession | null>(pendingSession);
+  const startingChatRef = useRef<boolean>(startingChat);
+  const autoHideRef = useRef<boolean>(autoHideNonProject);
+  const panelTabIdRef = useRef<number | null>(null);
+  const trackedRouteRef = useRef<string | null>(null);
+  const routeEvalSeqRef = useRef(0);
   const typographySyncedRef = useRef(false);
   const lastSidebarSyncRef = useRef(0);
 
   useEffect(() => {
     activeProjectIdRef.current = activeProjectId;
   }, [activeProjectId]);
+
+  useEffect(() => {
+    pendingSessionRef.current = pendingSession;
+  }, [pendingSession]);
+
+  useEffect(() => {
+    startingChatRef.current = startingChat;
+  }, [startingChat]);
+
+  useEffect(() => {
+    autoHideRef.current = autoHideNonProject;
+  }, [autoHideNonProject]);
 
   const activeProject = useMemo(
     () => projects.find((p) => p.id === activeProjectId) ?? null,
@@ -165,7 +191,7 @@ export default function App() {
 
   useEffect(() => {
     chrome.storage?.local
-      .get(STORAGE_THEME_KEY)
+      .get([STORAGE_THEME_KEY, STORAGE_AUTO_HIDE_KEY])
       .then((data) => {
         const saved = data[STORAGE_THEME_KEY];
         if (saved === 'dark' || saved === 'light' || saved === 'system') {
@@ -176,8 +202,18 @@ export default function App() {
             // Ignore.
           }
         }
+        if (typeof data[STORAGE_AUTO_HIDE_KEY] === 'boolean') {
+          setAutoHideNonProject(data[STORAGE_AUTO_HIDE_KEY]);
+          autoHideRef.current = data[STORAGE_AUTO_HIDE_KEY];
+        }
       })
       .catch(() => {});
+  }, []);
+
+  const handleToggleAutoHideNonProject = useCallback((enabled: boolean) => {
+    setAutoHideNonProject(enabled);
+    autoHideRef.current = enabled;
+    chrome.storage?.local.set({ [STORAGE_AUTO_HIDE_KEY]: enabled }).catch(() => {});
   }, []);
 
   const handleChangeTheme = useCallback((next: ThemePreference) => {
@@ -215,9 +251,11 @@ export default function App() {
     setMaxAttachmentsState(cap);
     setCheckpointPromptState(promptTpl);
 
-    const candidate = preferredId ?? storedActiveId;
+    const candidate =
+      preferredId !== undefined ? preferredId : (activeProjectIdRef.current ?? storedActiveId);
     const chosen = list.find((p) => p.id === candidate)?.id ?? list[0]?.id ?? null;
     setActiveProjectIdState(chosen);
+    activeProjectIdRef.current = chosen;
     await setActiveProjectId(chosen);
   }, []);
 
@@ -249,6 +287,57 @@ export default function App() {
     void loadProjectDetails(activeProjectId);
   }, [activeProjectId, loadProjectDetails]);
 
+  const handleRouteTransition = useCallback(
+    async (info: {
+      tabId: number | null;
+      route: string | null;
+      chatId: string | null;
+      isGemini: boolean;
+      sessionOverride?: PendingCaptureSession | null;
+    }) => {
+      const seq = ++routeEvalSeqRef.current;
+
+      if (panelTabIdRef.current === null && info.isGemini && info.tabId !== null) {
+        panelTabIdRef.current = info.tabId;
+      }
+
+      const linkedProjectId = info.chatId
+        ? await findChatOwnerProjectId(info.chatId, activeProjectIdRef.current)
+        : null;
+
+      // Discard stale async lookup if a newer navigation event already arrived.
+      if (seq !== routeEvalSeqRef.current) {
+        return;
+      }
+
+      const decision = evaluateSidePanelRouteChange({
+        autoHideEnabled: autoHideRef.current,
+        panelTabId: panelTabIdRef.current,
+        previousRoute: trackedRouteRef.current,
+        nextTabId: info.tabId,
+        nextRoute: info.route,
+        nextChatId: info.chatId,
+        isGemini: info.isGemini,
+        linkedProjectId,
+        activeProjectId: activeProjectIdRef.current,
+        pendingSession:
+          info.sessionOverride !== undefined ? info.sessionOverride : pendingSessionRef.current,
+        isStartingNewChat: startingChatRef.current,
+      });
+
+      trackedRouteRef.current = decision.nextTrackedRoute;
+
+      if (decision.action === 'switch_project' && decision.targetProjectId) {
+        setActiveProjectIdState(decision.targetProjectId);
+        activeProjectIdRef.current = decision.targetProjectId;
+        void setActiveProjectId(decision.targetProjectId);
+      } else if (decision.action === 'close') {
+        window.close();
+      }
+    },
+    [],
+  );
+
   // Hydrate runtime state & subscribe to live background events (zero polling, single subscription)
   useEffect(() => {
     chrome.runtime
@@ -256,12 +345,21 @@ export default function App() {
       .then((resp: RuntimeStateSnapshot | undefined) => {
         if (!resp) return;
         if (Array.isArray(resp.logs)) setLogs(resp.logs);
-        setPendingSession(resp.pendingSession ?? null);
+        const session = resp.pendingSession ?? null;
+        setPendingSession(session);
+        pendingSessionRef.current = session;
         setLastResult(resp.lastResult ?? null);
         setActiveTabChatId(resp.activeTabChatId ?? null);
         if (resp.pendingCheckpointDraft) {
           setCheckpointDraft(resp.pendingCheckpointDraft);
         }
+        void handleRouteTransition({
+          tabId: resp.activeTabId ?? null,
+          route: resp.activeTabRoute ?? null,
+          chatId: resp.activeTabChatId ?? null,
+          isGemini: Boolean(resp.activeTabIsGemini),
+          sessionOverride: session,
+        });
       })
       .catch(() => {});
 
@@ -273,12 +371,25 @@ export default function App() {
         });
       } else if (message.type === 'SESSION_UPDATED') {
         setPendingSession(message.session);
+        pendingSessionRef.current = message.session;
       } else if (message.type === 'INJECTION_FINISHED') {
         setLastResult(message.result);
       } else if (message.type === 'CHECKPOINT_DRAFT_READY') {
         setCheckpointDraft(message.draft);
       } else if (message.type === 'ACTIVE_TAB_CHANGED') {
-        setActiveTabChatId(message.chatId);
+        if (
+          panelTabIdRef.current === null ||
+          message.tabId === null ||
+          message.tabId === panelTabIdRef.current
+        ) {
+          setActiveTabChatId(message.chatId);
+        }
+        void handleRouteTransition({
+          tabId: message.tabId,
+          route: message.route,
+          chatId: message.chatId,
+          isGemini: message.isGemini,
+        });
       } else if (message.type === 'CHAT_CAPTURED') {
         const currentProjId = activeProjectIdRef.current;
         if (message.chat.projectId === currentProjId) {
@@ -295,7 +406,7 @@ export default function App() {
 
     chrome.runtime.onMessage.addListener(listener);
     return () => chrome.runtime.onMessage.removeListener(listener);
-  }, [loadProjectDetails, showToast]);
+  }, [handleRouteTransition, loadProjectDetails, showToast]);
 
   // Passive one-shot sidebar title sync when Chats tab opens (throttled >= 15s)
   useEffect(() => {
@@ -421,6 +532,7 @@ export default function App() {
 
   const handleStartNewChat = async () => {
     if (!activeProject || startingChat) return;
+    startingChatRef.current = true;
     setStartingChat(true);
 
     try {
@@ -443,6 +555,7 @@ export default function App() {
     } catch (err) {
       showToast(`Lỗi: ${err instanceof Error ? err.message : String(err)}`, 'error');
     } finally {
+      startingChatRef.current = false;
       setStartingChat(false);
     }
   };
@@ -568,15 +681,20 @@ export default function App() {
 
   const handleDownloadBundle = () => {
     if (!compiled.hasBundle) return;
-    const blob = new Blob([compiled.bundleMarkdown], { type: 'text/markdown;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = BUNDLE_FILENAME;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+    const shards = compiled.bundleShards;
+    shards.forEach((shard, index) => {
+      window.setTimeout(() => {
+        const blob = new Blob([shard.markdown], { type: 'text/markdown;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = shard.filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      }, index * 120);
+    });
   };
 
   const handleCopyBundle = async () => {
@@ -635,12 +753,14 @@ export default function App() {
       <>
         <SettingsView
           themePreference={themePref}
+          autoHideNonProject={autoHideNonProject}
           activeProjectId={activeProjectId}
           activeProjectName={activeProject?.name ?? null}
           maxAttachments={maxAttachments}
           checkpointPrompt={checkpointPrompt}
           logs={logs}
           onChangeTheme={handleChangeTheme}
+          onToggleAutoHideNonProject={handleToggleAutoHideNonProject}
           onUpdateMaxAttachments={handleUpdateMaxAttachments}
           onSaveCheckpointPrompt={handleSaveCheckpointPrompt}
           onResetCheckpointPrompt={handleResetCheckpointPrompt}
@@ -666,7 +786,10 @@ export default function App() {
       {/* Compact 48px single-row header (max 2 ghost icon buttons on right) */}
       <header className="app-header">
         {projects.length === 0 ? (
-          <span className="header-empty-title">Projects</span>
+          <span className="header-empty-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+            <GeminiSparkleIcon size={17} />
+            <span>Projects</span>
+          </span>
         ) : (
           <ProjectSwitcher
             projects={projects}
@@ -709,7 +832,7 @@ export default function App() {
       ) : projects.length === 0 ? (
         <div className="welcome-box">
           <div className="welcome-icon">
-            <FolderKanban size={20} strokeWidth={1.75} />
+            <GeminiSparkleIcon size={24} />
           </div>
           <div className="welcome-title">Tạo project đầu tiên</div>
           <div className="meta-text">
@@ -830,9 +953,10 @@ export default function App() {
 
       {showBundlePreview && (
         <SourcePreviewModal
-          title={BUNDLE_FILENAME}
+          title={compiled.bundleFilename || BUNDLE_FILENAME}
           bundleMarkdown={compiled.bundleMarkdown}
-          bundleFilename={BUNDLE_FILENAME}
+          bundleFilename={compiled.bundleFilename || BUNDLE_FILENAME}
+          bundleShards={compiled.bundleShards}
           onClose={() => setShowBundlePreview(false)}
         />
       )}

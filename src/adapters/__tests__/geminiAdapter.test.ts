@@ -640,4 +640,77 @@ describe('geminiAdapter', () => {
     expect(onInvalidated).toHaveBeenCalledTimes(1);
     disconnect();
   });
+
+  it('injects multi-shard .md files + binary attachment via multiple=true file-input and waits for exact total chip count without auto-sending', async () => {
+    document.body.innerHTML = `
+      <input-area-v2>
+        <uploader-file-preview-container id="chips"></uploader-file-preview-container>
+        <images-files-uploader>
+          <input id="single-input" class="hidden-file-input" type="file" accept=".md,.txt,.pdf" />
+          <input id="doc-input" class="hidden-file-input" type="file" accept=".md,.txt,.pdf" multiple />
+          <input id="img-input" class="hidden-file-input" type="file" accept="image/*,video/*" multiple />
+        </images-files-uploader>
+        <rich-textarea>
+          <div id="composer" class="ql-editor" contenteditable="true" role="textbox"></div>
+        </rich-textarea>
+        <button id="send-btn" aria-label="Send message">Send</button>
+      </input-area-v2>
+    `;
+
+    const chipsContainer = document.getElementById('chips')!;
+    const docInput = document.getElementById('doc-input') as HTMLInputElement;
+    const imgInput = document.getElementById('img-input') as HTMLInputElement;
+    const sendClickSpy = vi.fn();
+    document.getElementById('send-btn')!.addEventListener('click', sendClickSpy);
+
+    const receivedDocNames: string[] = [];
+    const receivedImgNames: string[] = [];
+
+    docInput.addEventListener('change', () => {
+      const files = Array.from(docInput.files ?? []);
+      for (const f of files) {
+        receivedDocNames.push(f.name);
+        const chip = document.createElement('uploader-file-preview');
+        chip.className = 'file-preview-chip';
+        chip.textContent = f.name;
+        chipsContainer.appendChild(chip);
+      }
+    });
+
+    imgInput.addEventListener('change', () => {
+      const files = Array.from(imgInput.files ?? []);
+      for (const f of files) {
+        receivedImgNames.push(f.name);
+        const chip = document.createElement('uploader-file-preview');
+        chip.className = 'file-preview-chip';
+        chip.textContent = f.name;
+        chipsContainer.appendChild(chip);
+      }
+    });
+
+    const files = [
+      new File(['part 1'], 'PROJECT_CONTEXT_01.md', { type: 'text/markdown' }),
+      new File(['part 2'], 'PROJECT_CONTEXT_02.md', { type: 'text/markdown' }),
+      new File(['part 3'], 'PROJECT_CONTEXT_03.md', { type: 'text/markdown' }),
+      new File([new Uint8Array([137, 80, 78, 71])], 'diagram.png', { type: 'image/png' }),
+    ];
+
+    const result = await injectFilesIntoGemini(files, {
+      chipWaitMs: 300,
+      pollIntervalMs: 25,
+      root: document,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.strategy).toBe('file-input');
+    expect(result.chipDetected).toBe(true);
+    expect(receivedDocNames).toEqual([
+      'PROJECT_CONTEXT_01.md',
+      'PROJECT_CONTEXT_02.md',
+      'PROJECT_CONTEXT_03.md',
+    ]);
+    expect(receivedImgNames).toEqual(['diagram.png']);
+    expect(chipsContainer.querySelectorAll('uploader-file-preview.file-preview-chip')).toHaveLength(4);
+    expect(sendClickSpy).not.toHaveBeenCalled();
+  });
 });

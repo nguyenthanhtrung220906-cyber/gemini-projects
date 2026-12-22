@@ -7,6 +7,7 @@ import {
   createProject,
   deleteProject,
   deleteProjectChat,
+  findChatOwnerProjectId,
   getCheckpointPrompt,
   listProjectChats,
   listProjects,
@@ -241,5 +242,33 @@ describe('Dexie repository', () => {
     const rows = await listProjectChats(proj.id, database);
     expect(rows.find((r) => r.id === autoChat.record.id)?.title).toBe('Tiêu đề mới từ sidebar');
     expect(rows.find((r) => r.id === customChat.record.id)?.title).toBe('Tên do người dùng đặt');
+  });
+
+  it('finds owning project for a chatId via findChatOwnerProjectId', async () => {
+    const p1 = await createProject({ name: 'Project One' }, database);
+    const p2 = await createProject({ name: 'Project Two' }, database);
+
+    await upsertProjectChat(
+      {
+        projectId: p1.id,
+        chatId: 'chat_shared',
+        url: 'https://gemini.google.com/app/chat_shared',
+        title: 'Shared',
+      },
+      database,
+    );
+    await upsertProjectChat(
+      {
+        projectId: p2.id,
+        chatId: 'chat_p2_only',
+        url: 'https://gemini.google.com/app/chat_p2_only',
+        title: 'Only P2',
+      },
+      database,
+    );
+
+    expect(await findChatOwnerProjectId('chat_p2_only', p1.id, database)).toBe(p2.id);
+    expect(await findChatOwnerProjectId('chat_shared', p1.id, database)).toBe(p1.id);
+    expect(await findChatOwnerProjectId('unlinked_chat', p1.id, database)).toBeNull();
   });
 });

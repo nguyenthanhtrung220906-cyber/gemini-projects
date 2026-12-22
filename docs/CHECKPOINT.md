@@ -1,8 +1,8 @@
 # Project Checkpoint — Gemini Projects (Chrome Extension)
 
-- **Last Updated:** 2026-12-22 00:22 (+07:00)
+- **Last Updated:** 2026-12-22 18:42 (+07:00)
 - **Current Status:** `COMPLETED (Pending Final User Sign-off on Live Chrome)`
-- **Current Milestone:** Hotfix & Enhancement — Extension Context Invalidated, Zero Typing Lag & Chat Title Auto-Sync
+- **Current Milestone:** Unified Upgrade — Auto-Sharding Bundler, Smart Tab/Chat Side Panel Lifecycle & Multicolor 4-Point Sparkle Icon
 
 ## Completed Milestones
 - **Milestone 1 — PoC Live DOM Injection & URL Capture:** `PASSED` (user verified on Chrome)
@@ -11,47 +11,41 @@
 - **Milestone 4 — Backup/Restore, Error Boundary, Diagnostics & README:** Built & locally verified
 - **Milestone 5 — Zero-Lag Typing Performance Fix:** Built & locally verified
 - **UI/UX Redesign & Product Polish:** Built, visually verified across 2 rounds in headless browser preview harness (`320px`–`600px`, Dark & Light), approved by user
-- **Hotfix & Enhancement (Current):** Built & locally verified — fixed `Extension context invalidated` + orphaned script teardown, eliminated remaining typing lag bottlenecks, and added zero-overhead chat title auto-sync
-
-## Root Causes Found & Fixes Applied
-1. **`Uncaught Error: Extension context invalidated.` & Orphaned Content Scripts:**
-   - *Cause:* Raw `chrome.runtime.sendMessage(...).catch(...)` calls in `src/content/content.ts` (`LOG_EVENT`, `URL_CHANGED`, `INLINE_CHECKPOINT_CAPTURED`) threw synchronously before returning a Promise whenever the extension reloaded while `gemini.google.com` tabs stayed open. Listeners and `MutationObserver`s kept running on unrefreshed tabs.
-   - *Fix:* Added `src/content/contextLifecycle.ts` (`isExtensionContextValid()`, `createContentLifecycle()`, synchronous `try/catch` + `.catch()` inside `safeSendMessage()`, and idempotent `teardown()`). Wired disposers for `mountInlineCheckpointButtons`, `setupUrlWatcher`, and `chrome.runtime.onMessage` listener so orphaned scripts immediately disconnect all observers, cancel timers/idle callbacks, remove listeners, and reset `window.__GEMINI_PROJECTS_CONTENT_LOADED__`.
-2. **Intermittent ~500ms Typing Lag:**
-   - *Cause A:* `querySelectorAllDeep` (`querySelectorAll('*')`) ran on hot paths (`extractChatTitle`, `checkSelectorHealth`, `findInputAreaContainer`, `snapshotAttachmentState`, `collectCandidateFileInputs`, `collectDropTargets`) even though live Gemini has `shadowRootCount: 0`.
-   - *Fix A:* Added `querySelectorAllFast` / `querySelectorFast` (native `querySelectorAll` first). `extractChatTitle`, `checkSelectorHealth`, and `readSidebarChatTitles` NEVER scan `'*'`; `querySelectorAllDeep` is reserved for on-demand `collectDomDiagnostic()` and zero-result fallbacks during explicit file injection.
-   - *Cause B:* `CHAT_HISTORY_SELECTORS` included `'chat-window-content'`, which wraps BOTH `#chat-history` and `input-area-v2` on live Gemini, causing mutations on every keystroke inside `.ql-editor`. `bootstrapObserver` also queried `findChatHistoryContainer()` inside the per-mutation loop, and `onNav` only listened to `popstate` (missing Angular `history.pushState` chat switches).
-   - *Fix B:* Removed `'chat-window-content'` from `CHAT_HISTORY_SELECTORS` (strictly `infinite-scroller[data-test-id="chat-history-container"]` and `#chat-history` only). Short-circuited composer mutations and inline leaf tags (`SPAN`, `BR`, `P`, etc.) before `querySelector`, moved `findChatHistoryContainer()` out of the per-mutation loop in `bootstrapObserver`, added `window.navigation` `navigatesuccess` re-binding alongside `popstate`, and increased guards to `TYPING_IDLE_GUARD_MS = 1000` and `OBSERVER_DEBOUNCE_MS = 500`.
-   - *Cause C (Side Panel IPC):* `App.tsx` previously included `activeProjectId` in the `GET_RUNTIME_STATE` / `onMessage` subscription effect, causing extra IPC + listener re-subscription whenever switching projects.
-   - *Fix C:* Replaced with `activeProjectIdRef` for a single runtime subscription per Side Panel session, and guarded `GET_GEMINI_TYPOGRAPHY` with `typographySyncedRef` so `getComputedStyle` runs at most once even under React StrictMode.
-3. **Auto-Sync Gemini Chat Titles (Zero Typing Overhead):**
-   - Added backward-compatible optional `isCustomTitle?: boolean` on `ProjectChatRecord` (non-indexed Dexie field, preserved in Export/Import JSON validation & merge/overwrite). Set to `true` only when the user explicitly renames a chat via `renameProjectChat`.
-   - Added `src/shared/chatTitle.ts` (`cleanGeminiChatTitle`) stripping `" - Google Gemini"` / `" | Google Gemini"` / `" – Gemini"` suffixes and rejecting generic placeholders (`"Google Gemini"`, `"Gemini"`, `"Chat mới"`, etc.).
-   - **Primary Sync (`src/background/background.ts`):** listens to `changeInfo.title` in `chrome.tabs.onUpdated` on `gemini.google.com(/u/\d+)?/app/<chat_id>` tabs (zero DOM touch, zero content-script IPC), updates matching rows where `isCustomTitle !== true`, and broadcasts `CHAT_TITLES_UPDATED`.
-   - **Secondary Sync (`src/adapters/geminiAdapter.ts`):** passive one-shot `readSidebarChatTitles()` using direct `a[href*="/app/"]` query (zero `'*'`, zero observer, zero timers), skips immediately if `isUserActivelyTyping()`, triggered only when Side Panel opens/shows `Chats` tab and throttled to once per 15s (both client and background).
+- **Hotfix & Enhancement (Invalidated Context, Zero Typing Lag & Chat Title Auto-Sync):** Built & locally verified
+- **Unified Upgrade (Current):** Built, unit-tested, and visually verified in browser preview:
+  1. **Smart Auto-Sharding Bundler & Priority-First Ordering (`src/core/bundler.ts`, `src/adapters/geminiAdapter.ts`, `SourcePreviewModal.tsx`, `SourcesTab.tsx`, `ChatsTab.tsx`):**
+     - Strict Priority-First assembly order: `<project_instructions>` → active `<checkpoint ... status="current_state">` → enabled `<core_document>` items → manually re-enabled older checkpoints (`status="archived_enabled"`).
+     - Exact UTF-8 byte-based sharding (`MAX_SHARD_BYTES = 160 * 1024`): outputs single `PROJECT_CONTEXT_BUNDLE.md` when total `<= 160 KB` (100% backward compatible), or `PROJECT_CONTEXT_01.md`..`PROJECT_CONTEXT_0N.md` with 1-line part headers when `> 160 KB`.
+     - Oversized single documents split cleanly at Markdown heading (`^#{1,6} `), paragraph (`\n\n`), or line (`\n`) boundaries without breaking UTF-8 or fenced code blocks (` ``` ` / `~~~`), tagging chunks with `part="k/m"` and preserving lossless reassembly.
+     - Lossless whitespace hygiene collapses `\n{3,}` → `\n\n` and trims trailing spaces outside fenced code blocks while keeping fenced code blocks verbatim.
+     - Accurate attachment cap (`bundleShards.length + binaryAttachments.length`) with clear Vietnamese warnings in `ChatsTab` and `SourcesTab` when exceeding 10 files (never dropping files or violating 160 KB).
+     - UTF-8-aware Vietnamese token estimation (`estimateTokens`) and compact KB + file count budget display (`10 bật · 404 KB · 3/10 tệp`).
+     - Multi-shard injection in `geminiAdapter.ts` prefers `multiple: true` inputs, scales chip-wait timeout proportionally for multi-file batches, and waits for exact total chip count inside `input-area-v2` without auto-sending.
+     - Multi-shard `Xem bundle` preview modal with compact pill shard tabs (`Phần 1 · 160 KB`, `Phần 2 · ... KB`).
+  2. **Smart Tab-Scoped & Context-Aware Side Panel Lifecycle (`public/manifest.json`, `src/background/background.ts`, `src/shared/geminiUrl.ts`, `src/shared/sidePanelLifecycle.ts`, `src/db/repository.ts`, `src/sidepanel/App.tsx`, `SettingsView.tsx`):**
+     - Removed global `side_panel.default_path` from `manifest.json`; configured global `enabled: false` default and per-tab `setOptions({ tabId, path: 'sidepanel.html', enabled: true })` strictly for `https://gemini.google.com/*` tabs (`onInstalled`, `onStartup`, `tabs.onCreated`, `tabs.onActivated`, `tabs.onUpdated`). Switching to any non-Gemini tab hides the Side Panel automatically; returning to Gemini restores it.
+     - Added Settings toggle **`Tự ẩn khi mở chat ngoài Project`** (`chrome.storage.local` key `gp_auto_hide_non_project`, default `true`).
+     - Pure decision matrix (`evaluateSidePanelRouteChange`) driven solely by existing tab/navigation/URL events (zero polling, zero extra DOM observers):
+       - Navigating to a linked Project chat keeps Side Panel open and auto-switches to the owning Project (`findChatOwnerProjectId`).
+       - Subsequent navigation to a different unlinked chat (`/app/<other>` or native `/app`) closes cleanly via `window.close()` without disabling the tab's Side Panel.
+       - **Exemption 1:** Never auto-closes while `pendingProjectId` / `+ Cuộc trò chuyện mới` / bundle injection is active (and race-safe when the brand-new chat is captured).
+       - **Exemption 2:** Never auto-closes on initial manual reopen on an unlinked chat or `/app`.
+  3. **Multicolor 4-Point Sparkle Extension Icon (`assets/icon.svg`, `scripts/generate-icons.mjs`, `public/icons/icon{16,32,48,128}.png`, `src/sidepanel/components/GeminiSparkleIcon.tsx`):**
+     - Smooth symmetrical 4-pointed concave Gemini sparkle on 100% transparent background with ~7% optical padding and smooth Coral Red (`#EA4335`) / Gold (`#FBBC04`) / Emerald Green (`#34A853`) / Google Blue (`#4285F4`) gradient.
+     - High-DPI supersampled straight-alpha PNGs (`16`, `32`, `48`, `128`) wired into `manifest.json` (`icons` and `action.default_icon`) plus matching inline SVG icon in the Side Panel header.
 
 ## Verification Results (Verified Locally)
 - `npm run typecheck` (`tsc --noEmit`): **PASS** (exit code 0, 0 errors)
-- `npm test` (`vitest run`): **PASS** (exit code 0 — **12 test files, 66 tests passed**)
-  - New: `src/content/__tests__/contextLifecycle.test.ts` (3 tests)
-  - New: `src/shared/__tests__/chatTitle.test.ts` (3 tests)
-  - Extended: `src/db/__tests__/repository.test.ts` (5 tests — `syncChatTitleByChatId`, `syncMultipleChatTitles`, `isCustomTitle` protection)
-  - Extended: `src/core/__tests__/backup.test.ts` (3 tests — `isCustomTitle` round-trip, validation & legacy backup compatibility)
-  - Extended: `src/adapters/__tests__/geminiAdapter.test.ts` (18 tests — `chat-window-content` excluded, 1000ms typing guard, zero `querySelectorAll('*')` in title/health/sidebar sync, typing skip, context invalidation self-disposal)
-  - All existing suites passing (`geminiUrl`, `theme`, `checkpointPrompt`, `bundler`, `pendingSession`, `markdownSerializer`, `fileParser`)
+- `npm test` (`vitest run`): **PASS** (exit code 0 — **13 test files, 85 tests passed**)
+  - Extended: `src/core/__tests__/bundler.test.ts` (9 tests — Priority-First order, whitespace hygiene outside fences, `<= 160 KB` single file, `> 160 KB` UTF-8 sharding, oversized doc heading/paragraph splitting without breaking fenced code blocks, lossless reassembly, `> 10` attachment warning, Vietnamese token estimation, multi-shard serialization)
+  - New: `src/shared/__tests__/sidePanelLifecycle.test.ts` (12 tests — Gemini URL matching, route normalization, full auto-close & auto-switch decision matrix including Exemption 1, Exemption 2, race-safe capture, toggle OFF, and tab-scoped isolation)
+  - Extended: `src/db/__tests__/repository.test.ts` (6 tests — `findChatOwnerProjectId`)
+  - Extended: `src/adapters/__tests__/geminiAdapter.test.ts` (19 tests — multi-shard `.md` + binary injection via `multiple: true` input waiting for exact total chip count without auto-sending)
 - `npm run build` (`node scripts/build.mjs`): **PASS** (exit code 0)
-  - `dist/sidepanel.html` (0.45 kB)
-  - `dist/assets/sidepanel-DcGqJWat.css` (22.92 kB)
-  - `dist/assets/sidepanel-D3eqdY2L.js` (727.20 kB)
-  - `dist/background.js` (193.34 kB)
-  - `dist/content.js` (51.95 kB, self-contained IIFE)
-
-## Known Limitations / Needs Live Chrome Verification
-- Whether Gemini's live left sidebar renders chat items as `<a href="/app/<id>">` anchors (for Secondary Sync) cannot be checked from this headless workspace; Primary Sync (`chrome.tabs.onUpdated` `changeInfo.title`) handles every opened/generated chat reliably regardless of sidebar markup.
-- User needs to run the 3-step live Chrome test checklist after clicking **Reload** on `chrome://extensions`:
-  1. Reload extension while an existing Gemini tab is open → verify zero `Extension context invalidated` errors in `chrome://extensions` → Errors.
-  2. Type quickly in a long Gemini conversation (before and after switching chats via SPA sidebar) → verify zero perceptible typing lag.
-  3. Open a newly created or renamed-by-Gemini chat (or open `Chats` tab) → verify title auto-syncs cleanly, while a chat you manually renamed stays protected.
+  - `dist/manifest.json` (valid MV3, tab-scoped side panel, all 4 icon sizes wired)
+  - `dist/icons/icon16.png`, `icon32.png`, `icon48.png`, `icon128.png`
+  - `dist/sidepanel.html`, `dist/theme-init.js`, `dist/background.js`, `dist/content.js` (zero dev preview files)
+- **Visual Browser Inspection:** Verified in headless browser on `http://localhost:5179` across `#202124`, `#131314`, `#ffffff` surfaces (zero fringe, crisp edges at 16px–128px), multi-shard `Xem bundle` modal (Dark & Light), Side Panel header sparkle icon, and Settings toggle.
 
 ## Exact Next Step to Resume
-Wait for user's live Chrome verification on the 3 hotfix items above.
+Reload the unpacked extension from `dist/` in `chrome://extensions` and run the live Chrome test checklist (icon, non-Gemini tab auto-hide, unlinked chat auto-close + exemptions, and ~404 KB `Lập Trình Mạng` multi-shard injection reading `§20.3–20.4` verbatim).
